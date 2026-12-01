@@ -23,6 +23,10 @@ jobs:
           script_stop: true
           script: |
             set -e
+            export NVM_DIR="$HOME/.nvm"
+            [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+            export PATH="$PATH:/usr/local/bin:/usr/bin"
+            echo "node: $(command -v node)  npm: $(command -v npm)  pm2: $(command -v pm2 || echo none)"
             cd /var/www/waed/backend
             git fetch origin main
             git reset --hard origin/main
