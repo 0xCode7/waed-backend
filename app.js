@@ -10,12 +10,16 @@ const adminRoutes = require("./routes/adminRoutes");
 const { notFound, globalError } = require("./middlewares/errorMiddleware");
 
 const app = express();
-const allowedOrigins = [process.env.FRONTEND_URL, "http://localhost:5173"].filter(Boolean);
+// FRONTEND_URL ممكن يكون أكتر من رابط مفصولين بفاصلة
+const allowedOrigins = new Set([
+  "https://waed.site",
+  "https://www.waed.site",
+  "http://localhost:5173",
+  ...String(process.env.FRONTEND_URL || "").split(",").map((url) => url.trim().replace(/\/$/, "")),
+].filter(Boolean));
 app.use(cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-    callback(new Error("Origin not allowed by CORS"));
-  },
+  // الأصل غير المسموح بيترفض من غير هيدرز CORS بدل ما يرجّع 500
+  origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)),
 }));
 app.use(express.json());
 
