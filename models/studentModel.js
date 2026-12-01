@@ -8,6 +8,9 @@ const studentSchema = new mongoose.Schema({
   halaqa: { type: mongoose.Schema.Types.ObjectId, ref: "Halaqa", default: null },
   active: { type: Boolean, default: true },
   userAccount: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+  // إجمالي المحفوظ بالأجزاء (يحدّثه المعلم أو الإدارة)
+  memorizedJuz: { type: Number, min: 0, max: 30, default: 0 },
+  level: { type: String, trim: true },
 }, { timestamps: true });
 
 module.exports = mongoose.model("Student", studentSchema);

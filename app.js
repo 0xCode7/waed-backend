@@ -6,6 +6,7 @@ const studentRoutes = require("./routes/studentRoutes");
 const halaqaRoutes = require("./routes/halaqaRoutes");
 const reportRoutes = require("./routes/reportRoutes");
 const parentRoutes = require("./routes/parentRoutes");
+const adminRoutes = require("./routes/adminRoutes");
 const { notFound, globalError } = require("./middlewares/errorMiddleware");
 
 const app = express();
@@ -25,6 +26,7 @@ app.use("/api/students", studentRoutes);
 app.use("/api/halaqas", halaqaRoutes);
 app.use("/api/reports", reportRoutes);
 app.use("/api/parent", parentRoutes);
+app.use("/api/admin", adminRoutes);
 app.use(notFound);
 app.use(globalError);
 

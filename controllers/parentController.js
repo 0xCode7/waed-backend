@@ -1,17 +1,10 @@
 const Student = require("../models/studentModel");
 const FollowUp = require("../models/studentFollowUpModel");
+const Subscription = require("../models/subscriptionModel");
+const Payment = require("../models/paymentModel");
 const catchAsync = require("../utils/catchAsync");
-
-function summarizeAttendance(records) {
-  const count = (status) => records.filter((item) => item.attendance === status).length;
-  const present = count("present");
-  const late = count("late");
-  const absent = count("absent");
-  const excused = count("excused");
-  const recorded = present + late + absent + excused;
-  const percent = recorded ? Math.round(((present + late) / recorded) * 100) : null;
-  return { present, late, absent, excused, recorded, percent };
-}
+const { summarizeAttendance, summarizeProgress } = require("../utils/progress");
+const { summarizeSubscription } = require("../utils/subscriptionStatus");
 
 function formatReport(followUp) {
   if (!followUp?.report) return null;
@@ -38,6 +31,13 @@ function formatReport(followUp) {
   };
 }
 
+const byStudent = (items) => items.reduce((map, item) => {
+  const key = String(item.student);
+  if (!map.has(key)) map.set(key, []);
+  map.get(key).push(item);
+  return map;
+}, new Map());
+
 exports.getDashboard = catchAsync(async (req, res) => {
   const students = await Student.find({ parent: req.user._id, active: true })
     .populate({
@@ -48,23 +48,25 @@ exports.getDashboard = catchAsync(async (req, res) => {
     .sort("fullName");
 
   const studentIds = students.map((student) => student._id);
-  const followUps = await FollowUp.find({ student: { $in: studentIds } })
-    .populate({
+  const [followUps, subscriptions, payments] = await Promise.all([
+    FollowUp.find({ student: { $in: studentIds } }).populate({
       path: "report",
       select: "date generalTopic generalNotes teacher",
       populate: { path: "teacher", select: "name" },
-    });
+    }),
+    Subscription.find({ student: { $in: studentIds } }),
+    Payment.find({ student: { $in: studentIds } }).sort("-date"),
+  ]);
+
+  const followUpsByStudent = byStudent(followUps.filter((item) => item.report));
+  const paymentsByStudent = byStudent(payments);
+  const subscriptionByStudent = new Map(subscriptions.map((item) => [String(item.student), item]));
 
   const now = new Date();
   const children = students.map((student) => {
-    const records = followUps
-      .filter((item) => String(item.student) === String(student._id) && item.report)
+    const key = String(student._id);
+    const records = (followUpsByStudent.get(key) || [])
       .sort((a, b) => new Date(b.report.date) - new Date(a.report.date));
-    const latest = records[0] || null;
-    const recitationsThisMonth = records.filter((item) => {
-      const date = new Date(item.report.date);
-      return date.getMonth() === now.getMonth() && date.getFullYear() === now.getFullYear();
-    }).length;
 
     return {
       id: student._id,
@@ -73,21 +75,16 @@ exports.getDashboard = catchAsync(async (req, res) => {
       gender: student.gender,
       circle: student.halaqa?.name || "غير محدد",
       teacher: student.halaqa?.teacher?.name || "غير محدد",
-      level: "غير محدد",
+      level: student.level || "غير محدد",
       activity: student.active ? "active" : "inactive",
       overview: {
-        progress: latest ? {
-          currentMemorization: latest.newMemorization || null,
-          revision: latest.revision || null,
-          recitationsThisMonth,
-          lastRating: latest.recitationRating || null,
-        } : null,
+        progress: summarizeProgress(student, records, now),
         attendance: summarizeAttendance(records),
         lastAchievement: null,
-        lastReport: formatReport(latest),
+        lastReport: formatReport(records[0]),
         upcoming: [],
         announcements: [],
-        payments: null,
+        payments: summarizeSubscription(subscriptionByStudent.get(key), paymentsByStudent.get(key), now),
       },
     };
   });

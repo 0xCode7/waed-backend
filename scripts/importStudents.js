@@ -1,6 +1,5 @@
 require("dotenv").config({ path: "config/.env" });
 
-const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const mongoose = require("mongoose");
@@ -8,18 +7,15 @@ const readXlsxFile = require("read-excel-file/node");
 const { dbConnection } = require("../config/db");
 const User = require("../models/userModel");
 const Student = require("../models/studentModel");
+const {
+  convertDigits,
+  normalizePhone,
+  isEgyptianPhone,
+  generateTemporaryPassword,
+} = require("../utils/accounts");
 
 const DEFAULT_FILE = path.join(__dirname, "../data/حلقات مركز واعد.xlsx");
 const SHOULD_IMPORT = process.argv.includes("--import");
-
-const arabicDigits = "٠١٢٣٤٥٦٧٨٩";
-const persianDigits = "۰۱۲۳۴۵۶۷۸۹";
-
-function convertDigits(value) {
-  return String(value ?? "")
-    .replace(/[٠-٩]/g, (digit) => arabicDigits.indexOf(digit))
-    .replace(/[۰-۹]/g, (digit) => persianDigits.indexOf(digit));
-}
 
 function cleanText(value) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
@@ -33,22 +29,6 @@ function normalizeKey(value) {
     .replace(/ى/g, "ي")
     .replace(/ة/g, "ه")
     .toLowerCase();
-}
-
-function normalizePhone(value) {
-  let phone = convertDigits(value);
-  if (/^\d+\.0$/.test(phone)) phone = phone.slice(0, -2);
-  phone = phone.replace(/\D/g, "");
-  if (phone.startsWith("0020")) phone = `0${phone.slice(4)}`;
-  else if (phone.startsWith("20")) phone = `0${phone.slice(2)}`;
-  if (phone.startsWith("1") && phone.length === 10) phone = `0${phone}`;
-  return phone;
-}
-
-function isEgyptianPhone(phone) {
-  const mobile = /^01[0125]\d{8}$/;
-  const landline = /^0(?:2\d{8}|[3-9]\d{7,8})$/;
-  return mobile.test(phone) || landline.test(phone);
 }
 
 function parseAge(value) {
@@ -75,12 +55,6 @@ function normalizeGender(value) {
 function parentNameFromStudent(studentName) {
   const parts = cleanText(studentName).split(" ");
   return parts.length >= 3 ? parts.slice(1).join(" ") : `ولي أمر ${studentName}`;
-}
-
-function generateTemporaryPassword() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-  const bytes = crypto.randomBytes(12);
-  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("");
 }
 
 function csvValue(value) {

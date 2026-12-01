@@ -4,17 +4,9 @@ const User = require("../models/userModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const { generateToken, generateRefreshToken } = require("../utils/generateToken");
+const { publicUser } = require("../utils/accounts");
 
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
-
-const publicUser = (user) => ({
-  _id: user._id,
-  name: user.name,
-  phone: user.phone,
-  role: user.role,
-  active: user.active,
-  mustChangePassword: user.mustChangePassword,
-});
 
 const issueTokens = async (user) => {
   const token = generateToken(user._id);

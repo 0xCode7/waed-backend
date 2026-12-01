@@ -1,6 +1,7 @@
 const express = require("express");
 const auth = require("../controllers/authController");
 const students = require("../controllers/studentController");
+const subscriptions = require("../controllers/subscriptionController");
 const router = express.Router();
 
 router.use(auth.protect);
@@ -8,6 +9,12 @@ router.route("/")
   .get(auth.allowTo("admin", "teacher", "parent"), students.getStudents)
   .post(auth.allowTo("admin"), students.createStudent);
 router.get("/:id/follow-ups", auth.allowTo("admin", "teacher", "parent"), students.getStudentFollowUps);
+router.patch("/:id/progress", auth.allowTo("admin", "teacher"), students.updateProgress);
+router.route("/:id/subscription")
+  .get(auth.allowTo("admin", "parent"), subscriptions.getStudentSubscription)
+  .put(auth.allowTo("admin"), subscriptions.upsertStudentSubscription);
+router.post("/:id/subscription/payments", auth.allowTo("admin"), subscriptions.recordPayment);
+router.delete("/:id/subscription/payments/:paymentId", auth.allowTo("admin"), subscriptions.deletePayment);
 router.route("/:id")
   .get(auth.allowTo("admin", "teacher", "parent"), students.getStudent)
   .patch(auth.allowTo("admin"), students.updateStudent);
