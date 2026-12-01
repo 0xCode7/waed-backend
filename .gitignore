@@ -4,3 +4,6 @@ node_modules/
 # بيانات الطلاب وملفات كلمات المرور لا تُرفع للمستودع العام
 data/*.xlsx
 data/*credentials*.csv
+
+# ملف محلي على السيرفر لتسجيل آخر كوميت منشور (rollback)
+.previous-deploy-commit

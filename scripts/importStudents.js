@@ -148,13 +148,10 @@ async function importStudents(students) {
 
     if (!parent) {
       const temporaryPassword = generateTemporaryPassword();
-      parent = await User.create({
-        name: item.parentName,
-        phone: item.phone,
-        password: temporaryPassword,
-        role: "parent",
-        mustChangePassword: true,
-      });
+      parent = new User({ name: item.parentName, phone: item.phone, role: "parent" });
+      // الحسابات الجديدة من الاستيراد: تغيير كلمة المرور المؤقتة إلزامي
+      parent.issueTemporaryPassword(temporaryPassword);
+      await parent.save();
       credentials.push({ name: parent.name, phone: parent.phone, temporaryPassword });
       parentsCreated += 1;
     }

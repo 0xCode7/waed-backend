@@ -5,6 +5,7 @@ const HalaqaReport = require("../models/halaqaReportModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const { escapeRegex } = require("../utils/accounts");
+const { assertObjectId } = require("../utils/validation");
 
 const HALAQA_FIELDS = ["name", "teacher", "schedule", "location", "active"];
 
@@ -14,7 +15,7 @@ const pick = (body, fields) => fields.reduce((result, field) => {
 }, {});
 
 const ensureTeacher = async (teacherId) => {
-  const teacher = await User.findOne({ _id: teacherId, role: "teacher" });
+  const teacher = await User.findOne({ _id: assertObjectId(teacherId, "حساب المعلم غير صحيح"), role: "teacher" });
   if (!teacher) throw new AppError("حساب المعلم غير صحيح", 400);
   return teacher;
 };
@@ -49,9 +50,11 @@ const halaqaStats = async (halaqaIds) => {
 // GET /api/halaqas?keyword=&active=true|false&teacher=<id>
 exports.getHalaqas = catchAsync(async (req, res) => {
   const filter = req.user.role === "teacher" ? { teacher: req.user._id } : {};
-  if (req.query.keyword) filter.name = { $regex: escapeRegex(req.query.keyword.trim()), $options: "i" };
+  if (typeof req.query.keyword === "string" && req.query.keyword.trim()) filter.name = { $regex: escapeRegex(req.query.keyword.trim()), $options: "i" };
   if (req.query.active === "true" || req.query.active === "false") filter.active = req.query.active === "true";
-  if (req.query.teacher && req.user.role === "admin") filter.teacher = req.query.teacher;
+  if (typeof req.query.teacher === "string" && req.query.teacher && req.user.role === "admin") {
+    filter.teacher = assertObjectId(req.query.teacher, "حساب المعلم غير صحيح");
+  }
 
   const halaqas = await Halaqa.find(filter).populate("teacher", "name phone").sort("name");
   const statsFor = await halaqaStats(halaqas.map((item) => item._id));
@@ -60,7 +63,7 @@ exports.getHalaqas = catchAsync(async (req, res) => {
 });
 
 exports.getHalaqa = catchAsync(async (req, res) => {
-  const filter = { _id: req.params.id };
+  const filter = { _id: assertObjectId(req.params.id) };
   if (req.user.role === "teacher") filter.teacher = req.user._id;
   const halaqa = await Halaqa.findOne(filter).populate("teacher", "name phone");
   if (!halaqa) throw new AppError("الحلقة غير موجودة أو ليس لديك صلاحية", 404);
@@ -81,7 +84,7 @@ exports.createHalaqa = catchAsync(async (req, res) => {
 exports.updateHalaqa = catchAsync(async (req, res) => {
   const updates = normalizeSchedule(pick(req.body, HALAQA_FIELDS));
   if (updates.teacher) await ensureTeacher(updates.teacher);
-  const halaqa = await Halaqa.findByIdAndUpdate(req.params.id, updates, {
+  const halaqa = await Halaqa.findByIdAndUpdate(assertObjectId(req.params.id), updates, {
     returnDocument: "after",
     runValidators: true,
   }).populate("teacher", "name phone");

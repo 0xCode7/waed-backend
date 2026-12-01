@@ -1,11 +1,15 @@
 const express = require("express");
 const authController = require("../controllers/authController");
+const { limitRefresh } = require("../utils/rateLimiter");
 const router = express.Router();
 
+const { protectAllowingPasswordChange } = authController;
+
 router.post("/login", authController.login);
-router.post("/refresh-token", authController.refreshToken);
-router.get("/me", authController.protect, authController.me);
-router.patch("/change-password", authController.protect, authController.changePassword);
-router.post("/logout", authController.protect, authController.logout);
+router.post("/refresh-token", limitRefresh, authController.refreshToken);
+// المسارات دي متاحة حتى لو كلمة المرور المؤقتة لسه ما اتغيرتش
+router.get("/me", protectAllowingPasswordChange, authController.me);
+router.patch("/change-password", protectAllowingPasswordChange, authController.changePassword);
+router.post("/logout", protectAllowingPasswordChange, authController.logout);
 
 module.exports = router;

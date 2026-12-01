@@ -5,30 +5,12 @@ const Payment = require("../models/paymentModel");
 const catchAsync = require("../utils/catchAsync");
 const { summarizeAttendance, summarizeProgress } = require("../utils/progress");
 const { summarizeSubscription } = require("../utils/subscriptionStatus");
+const { toParentFollowUp, toParentSubscription } = require("../utils/parentView");
 
+// آخر متابعة للابن بالحقول المسجلة فعلًا فقط (بدون ملاحظات وبدون تقييمات مشتقة)
 function formatReport(followUp) {
   if (!followUp?.report) return null;
-  const report = followUp.report;
-  return {
-    id: followUp._id,
-    date: report.date,
-    teacher: report.teacher?.name || "—",
-    period: report.generalTopic || "تقرير الحلقة",
-    levels: {
-      memorization: followUp.recitationRating || "—",
-      review: followUp.revision ? "مسجل" : "—",
-      tajweed: "—",
-      fluency: followUp.recitationRating || "—",
-      commitment: followUp.behaviorRating || "—",
-    },
-    strengths: [],
-    improvements: [],
-    teacherNote: followUp.teacherNotes || report.generalNotes || "لا توجد ملاحظات",
-    recommendations: followUp.homework ? [followUp.homework] : [],
-    newMemorization: followUp.newMemorization || null,
-    revision: followUp.revision || null,
-    attendance: followUp.attendance,
-  };
+  return toParentFollowUp(followUp);
 }
 
 const byStudent = (items) => items.reduce((map, item) => {
@@ -51,7 +33,7 @@ exports.getDashboard = catchAsync(async (req, res) => {
   const [followUps, subscriptions, payments] = await Promise.all([
     FollowUp.find({ student: { $in: studentIds } }).populate({
       path: "report",
-      select: "date generalTopic generalNotes teacher",
+      select: "date generalTopic teacher",
       populate: { path: "teacher", select: "name" },
     }),
     Subscription.find({ student: { $in: studentIds } }),
@@ -80,11 +62,10 @@ exports.getDashboard = catchAsync(async (req, res) => {
       overview: {
         progress: summarizeProgress(student, records, now),
         attendance: summarizeAttendance(records),
-        lastAchievement: null,
         lastReport: formatReport(records[0]),
-        upcoming: [],
-        announcements: [],
-        payments: summarizeSubscription(subscriptionByStudent.get(key), paymentsByStudent.get(key), now),
+        payments: toParentSubscription(
+          summarizeSubscription(subscriptionByStudent.get(key), paymentsByStudent.get(key), now),
+        ),
       },
     };
   });
@@ -98,7 +79,6 @@ exports.getDashboard = catchAsync(async (req, res) => {
         phone: req.user.phone,
       },
       children,
-      notifications: [],
     },
   });
 });
