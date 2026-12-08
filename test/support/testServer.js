@@ -42,16 +42,30 @@ const nextIp = () => {
   return `10.0.${Math.floor(ipCounter / 250)}.${(ipCounter % 250) + 1}`;
 };
 
-async function start() {
-  await mongoose.connect(TEST_URI, { dbName: TEST_DB, serverSelectionTimeoutMS: 5000 });
-  await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
-  await new Promise((resolve) => {
-    server = app.listen(0, "127.0.0.1", resolve);
-  });
-  baseUrl = `http://127.0.0.1:${server.address().port}/api`;
+// ملاحظة: في Node 24 الـbefore hooks على مستوى الملف بتشتغل بالتوازي، مش بالترتيب.
+// لذلك start() بترجع نفس الـPromise دائمًا، وكل دالة مساعدة تستنى جاهزية السيرفر قبل أي طلب.
+let ready = null;
+function start() {
+  if (!ready) {
+    ready = (async () => {
+      await mongoose.connect(TEST_URI, { dbName: TEST_DB, serverSelectionTimeoutMS: 5000 });
+      await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
+      await new Promise((resolve) => {
+        server = app.listen(0, "127.0.0.1", resolve);
+      });
+      baseUrl = `http://127.0.0.1:${server.address().port}/api`;
+    })();
+  }
+  return ready;
+}
+
+async function whenReady() {
+  if (!ready) throw new Error("test server not started: call before(h.start) first");
+  await ready;
 }
 
 async function stop() {
+  if (ready) await ready.catch(() => {});
   if (server) await new Promise((resolve) => server.close(resolve));
   if (mongoose.connection.readyState === 1) {
     // حذف قاعدة الاختبار المؤقتة التي أنشأها هذا الملف فقط (اسمها مضمون يبدأ بـ waed_test_)
@@ -62,6 +76,7 @@ async function stop() {
 }
 
 async function api(method, path, { token, body, ip, rawBody, headers = {} } = {}) {
+  await whenReady();
   const response = await fetch(baseUrl + path, {
     method,
     headers: {
@@ -83,6 +98,7 @@ async function api(method, path, { token, body, ip, rawBody, headers = {} } = {}
 
 // إنشاء مستخدم مباشرة بكلمة مرور معروفة (بدون كلمة مؤقتة إلزامية)
 async function createUser({ name, phone, role, password = "Password123", active = true, temporary = false }) {
+  await whenReady();
   const user = new User({ name, phone, role, active });
   if (temporary) user.issueTemporaryPassword(password);
   else user.password = password;
@@ -96,6 +112,7 @@ async function login(phone, password = "Password123", ip = nextIp()) {
 }
 
 module.exports = {
+  port: () => server.address().port,
   start,
   stop,
   api,

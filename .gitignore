@@ -7,3 +7,5 @@ data/*credentials*.csv
 
 # ملف محلي على السيرفر لتسجيل آخر كوميت منشور (rollback)
 .previous-deploy-commit
+# تصحيحات الاستيراد المحلية (تحتوي أسماء طلاب حقيقية)
+data/*.json

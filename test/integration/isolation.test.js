@@ -18,6 +18,7 @@ after(h.stop);
 
 const ctx = {};
 before(async () => {
+  await h.start();
   const admin = await h.createUser({ name: "مدير العزل", phone: "01000000001", role: "admin" });
   const t1 = await h.createUser({ name: "المعلم الأول", phone: "01100000001", role: "teacher" });
   const t2 = await h.createUser({ name: "المعلم الثاني", phone: "01100000002", role: "teacher" });
@@ -48,7 +49,7 @@ const assertNoNotes = (result, where) => {
   for (const note of [TEACHER_NOTE, GENERAL_NOTE, SUB_NOTE, PAY_NOTE]) {
     assert.equal(text.includes(note), false, `${where} leaked "${note}"`);
   }
-  assert.equal(/teacherNotes|generalNotes|teacherNote"/.test(text), false, `${where} exposes a notes field`);
+  assert.equal(/teacherNotes|generalNotes/.test(text), false, `${where} exposes a notes field`);
 };
 
 describe("internal notes never reach the parent", () => {
@@ -59,7 +60,15 @@ describe("internal notes never reach the parent", () => {
     const kid = res.json.data.children.find((c) => c.id === String(ctx.s1._id));
     assert.equal(kid.overview.lastReport.newMemorization, "الملك 1-10");
     assert.equal(kid.overview.lastReport.recitationRating, "ممتاز");
-    assert.equal(kid.overview.lastReport.levels, undefined, "no artificial derived levels");
+    // حقول التوافق للواجهة القديمة: قيم آمنة فقط (لا ملاحظات ولا تقييمات مختلقة)
+    const report = kid.overview.lastReport;
+    assert.equal(report.teacherNote, "لا توجد ملاحظات");
+    assert.deepEqual(report.levels, { memorization: "ممتاز", review: "—", tajweed: "—", fluency: "—", commitment: "جيد جدًا" });
+    assert.deepEqual(report.strengths, []);
+    assert.deepEqual(report.recommendations, ["مراجعة الملك"]);
+    assert.deepEqual(kid.overview.upcoming, []);
+    assert.deepEqual(kid.overview.announcements, []);
+    assert.deepEqual(res.json.data.notifications, []);
     assert.equal(kid.overview.payments.history.length, 1);
   });
 

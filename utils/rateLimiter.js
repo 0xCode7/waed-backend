@@ -19,6 +19,8 @@ const config = () => ({
   maxPerIp: count(process.env.LOGIN_MAX_FAILS_PER_IP, 30),
   // طلبات تجديد الجلسة من نفس العنوان
   maxRefreshPerIp: count(process.env.REFRESH_MAX_PER_IP, 60),
+  // حد أعلى لعدد العدادات في الذاكرة (حماية من استهلاك الذاكرة)
+  maxKeys: count(process.env.RATE_LIMIT_MAX_KEYS, 50000),
 });
 
 const buckets = new Map();
@@ -26,7 +28,12 @@ const buckets = new Map();
 function hit(key, windowMs, now = Date.now()) {
   const bucket = buckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
+    if (!bucket && buckets.size >= config().maxKeys) {
+      // Map يحتفظ بترتيب الإضافة: نحذف الأقدم أولًا
+      buckets.delete(buckets.keys().next().value);
+    }
     const fresh = { count: 1, resetAt: now + windowMs };
+    buckets.delete(key);
     buckets.set(key, fresh);
     return fresh;
   }
@@ -100,6 +107,7 @@ const recordPasswordChangeFailure = (req) => hit(`pwchange:${req.user._id}`, con
 const resetPasswordChangeFailures = (req) => buckets.delete(`pwchange:${req.user._id}`);
 
 const resetAll = () => buckets.clear();
+const size = () => buckets.size;
 
 module.exports = {
   checkLogin,
@@ -110,4 +118,5 @@ module.exports = {
   recordPasswordChangeFailure,
   resetPasswordChangeFailures,
   resetAll,
+  size,
 };

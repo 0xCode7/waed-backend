@@ -15,6 +15,7 @@ beforeEach(() => h.resetLimits());
 
 let admin;
 before(async () => {
+  await h.start();
   admin = await h.createUser({ name: "مدير تجريبي", phone: "01000000001", role: "admin" });
   await h.createUser({ name: "ولي أمر تجريبي", phone: "01200000001", role: "parent" });
   await h.createUser({ name: "رقم أرضي تجريبي", phone: "0223456789", role: "parent" });
@@ -210,6 +211,18 @@ describe("sessions", () => {
     assert.equal(me.status, 200);
   });
 
+  test("concurrent sessions: a second login keeps the first access token but replaces its refresh token", async () => {
+    await h.createUser({ name: "مستخدم جهازين", phone: "01200000008", role: "parent" });
+    const deviceA = await h.login("01200000008");
+    // الـrefresh tokens مختلفة دائمًا (jti عشوائي) حتى لو صدرت في نفس الثانية
+    const deviceB = await h.login("01200000008");
+    assert.notEqual(deviceA.refreshToken, deviceB.refreshToken);
+    assert.equal((await h.api("GET", "/auth/me", { token: deviceA.token })).status, 200, "device A access token still valid");
+    assert.equal((await h.api("POST", "/auth/refresh-token", { body: { refreshToken: deviceA.refreshToken } })).status, 401,
+      "single refresh token per user: device A must log in again when its access token expires");
+    assert.equal((await h.api("POST", "/auth/refresh-token", { body: { refreshToken: deviceB.refreshToken } })).status, 200);
+  });
+
   test("logout revokes the refresh token", async () => {
     await h.createUser({ name: "مستخدم الخروج", phone: "01200000004", role: "parent" });
     const session = await h.login("01200000004");
@@ -263,6 +276,33 @@ describe("temporary password enforcement & parent password reset", () => {
     assert.equal(changed.status, 200);
     assert.equal(changed.json.data.user.passwordChangeRequired, false);
     assert.equal((await h.api("GET", "/halaqas", { token: changed.json.data.token })).status, 200);
+  });
+
+  test("a temporary-password session cannot bypass the change through any protected API", async () => {
+    const adminSession = await h.login("01000000001");
+    const created = await h.api("POST", "/users", {
+      token: adminSession.token, body: { name: "مدير مؤقت", phone: "01000000011", role: "admin" },
+    });
+    const temp = created.json.credentials.temporaryPassword;
+    const session = await h.login("01000000011", temp);
+    const someId = String(admin._id);
+    const attempts = [
+      ["GET", "/users"], ["POST", "/users", { name: "x x x", phone: "01100000099", role: "teacher" }],
+      ["PATCH", `/users/${someId}`, { name: "تعديل" }], ["PATCH", `/users/${someId}/reset-password`],
+      ["GET", "/students"], ["POST", "/students", { fullName: "س س س", age: 8, gender: "male", parentPhone: "01200000099", parentName: "و و و" }],
+      ["GET", "/halaqas"], ["GET", "/reports"], ["GET", "/parent/dashboard"],
+      ["GET", "/admin/overview"], ["GET", "/admin/system"], ["GET", "/admin/subscriptions"],
+    ];
+    for (const [method, path, body] of attempts) {
+      const res = await h.api(method, path, { token: session.token, body });
+      assert.equal(res.status, 403, `${method} ${path} → ${res.status}`);
+      assert.equal(res.json.code, "PASSWORD_CHANGE_REQUIRED");
+    }
+    // تجديد الجلسة لا يرفع القيد
+    const refreshed = await h.api("POST", "/auth/refresh-token", { body: { refreshToken: session.refreshToken } });
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.json.data.user.passwordChangeRequired, true);
+    assert.equal((await h.api("GET", "/users", { token: refreshed.json.data.token })).status, 403);
   });
 
   test("legacy accounts with the old optional flag are not forced (no bulk state change)", async () => {

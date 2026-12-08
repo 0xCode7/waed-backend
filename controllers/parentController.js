@@ -7,10 +7,30 @@ const { summarizeAttendance, summarizeProgress } = require("../utils/progress");
 const { summarizeSubscription } = require("../utils/subscriptionStatus");
 const { toParentFollowUp, toParentSubscription } = require("../utils/parentView");
 
-// آخر متابعة للابن بالحقول المسجلة فعلًا فقط (بدون ملاحظات وبدون تقييمات مشتقة)
+const NOT_RECORDED = "—";
+
+// آخر متابعة للابن بالحقول المسجلة فعلًا فقط (بدون ملاحظات).
+// legacy*: حقول توافق مؤقتة للواجهة القديمة (قبل Phase 00) حتى لا تتعطل لو كانت مفتوحة في متصفح.
+// قيمها آمنة: لا ملاحظات ولا تقييمات مختلقة ("—" = غير مسجل). تُحذف بعد استقرار الواجهة الجديدة.
 function formatReport(followUp) {
   if (!followUp?.report) return null;
-  return toParentFollowUp(followUp);
+  const report = toParentFollowUp(followUp);
+  return {
+    ...report,
+    // @deprecated legacy frontend fields
+    period: report.topic || "تقرير الحلقة",
+    levels: {
+      memorization: report.recitationRating || NOT_RECORDED,
+      review: NOT_RECORDED,
+      tajweed: NOT_RECORDED,
+      fluency: NOT_RECORDED,
+      commitment: report.behaviorRating || NOT_RECORDED,
+    },
+    strengths: [],
+    improvements: [],
+    teacherNote: "لا توجد ملاحظات",
+    recommendations: report.homework ? [report.homework] : [],
+  };
 }
 
 const byStudent = (items) => items.reduce((map, item) => {
@@ -63,6 +83,10 @@ exports.getDashboard = catchAsync(async (req, res) => {
         progress: summarizeProgress(student, records, now),
         attendance: summarizeAttendance(records),
         lastReport: formatReport(records[0]),
+        // @deprecated توافق مع الواجهة القديمة: لا يوجد مصدر بيانات لهذه الأقسام بعد
+        lastAchievement: null,
+        upcoming: [],
+        announcements: [],
         payments: toParentSubscription(
           summarizeSubscription(subscriptionByStudent.get(key), paymentsByStudent.get(key), now),
         ),
@@ -79,6 +103,8 @@ exports.getDashboard = catchAsync(async (req, res) => {
         phone: req.user.phone,
       },
       children,
+      // @deprecated توافق مع الواجهة القديمة
+      notifications: [],
     },
   });
 });

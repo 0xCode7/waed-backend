@@ -8,6 +8,7 @@ after(h.stop);
 
 const ctx = {};
 before(async () => {
+  await h.start();
   await h.createUser({ name: "مدير الانحدار", phone: "01000000001", role: "admin" });
   ctx.A = (await h.login("01000000001")).token;
 });

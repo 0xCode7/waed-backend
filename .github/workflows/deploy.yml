@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# أقل صلاحيات ممكنة لـGITHUB_TOKEN (القراءة فقط)
+permissions:
+  contents: read
+
 concurrency:
   group: backend-${{ github.ref }}
   cancel-in-progress: false
