@@ -13,4 +13,8 @@ const studentSchema = new mongoose.Schema({
   level: { type: String, trim: true },
 }, { timestamps: true });
 
+// أكثر استعلامين: طلاب الحلقة النشطون، وأبناء ولي الأمر
+studentSchema.index({ halaqa: 1, active: 1 });
+studentSchema.index({ parent: 1 });
+
 module.exports = mongoose.model("Student", studentSchema);

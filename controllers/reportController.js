@@ -5,13 +5,15 @@ const Student = require("../models/studentModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const { assertObjectId } = require("../utils/validation");
+const { halaqaFieldScope } = require("../utils/scope");
+const { dayOf, today } = require("../utils/dates");
 
 // نطاق المعلم يُحسب من الحلقات المسندة له "حاليًا" (Halaqa.teacher)، وليس من المعلم المخزن وقت إنشاء التقرير.
 // بكده المعلم السابق يفقد الوصول بعد نقل الحلقة، والمعلم الحالي يرى تاريخ حلقته.
 // report.teacher يفضل كما هو لإسناد التقرير لمن سجّله (بيانات تاريخية).
 const teacherHalaqaIds = async (user) => (await Halaqa.find({ teacher: user._id }).select("_id")).map((item) => item._id);
 
-const readScope = async (user) => (user.role === "teacher" ? { halaqa: { $in: await teacherHalaqaIds(user) } } : {});
+const readScope = (user) => halaqaFieldScope(user);
 
 // التعديل: المعلم يعدّل فقط تقارير حلقاته الحالية التي سجلها هو (لا يعدّل سجل معلم سابق)
 const writeScope = async (user) => (user.role === "teacher"
@@ -49,7 +51,15 @@ exports.createReport = catchAsync(async (req, res) => {
   const halaqa = await canUseHalaqa(req.user, req.body.halaqa);
   if (!halaqa) throw new AppError("الحلقة غير موجودة أو ليست تابعة لك", 403);
   const { date, generalTopic, generalNotes } = req.body;
+  const parsed = new Date(date);
+  if (!date || Number.isNaN(parsed.getTime())) throw new AppError("تاريخ الجلسة غير صحيح", 400);
+  const day = dayOf(parsed);
+  if (day > today()) throw new AppError("لا يمكن تسجيل جلسة بتاريخ لم يأتِ بعد", 400);
+  // جلسة واحدة لكل حلقة في اليوم (نفس قاعدة /api/sessions)
+  const existing = await HalaqaReport.findOne({ halaqa: halaqa._id, day }).select("_id");
+  if (existing) throw new AppError("توجد جلسة مسجلة لهذه الحلقة في نفس اليوم", 409, "SESSION_EXISTS");
   const report = await HalaqaReport.create({
+    day,
     halaqa: halaqa._id,
     // من سجّل الجلسة: المعلم نفسه، أو معلم الحلقة لو سجلتها الإدارة
     teacher: req.user.role === "teacher" ? req.user._id : halaqa.teacher,

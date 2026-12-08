@@ -1,9 +1,16 @@
 // ما يراه ولي الأمر من سجلات المتابعة — Allowlist صريحة.
-// الملاحظات (teacherNotes / generalNotes) غير مصنفة حاليًا وقد تكون داخلية، فلا تُرسل لولي الأمر أبدًا
-// حتى يُصمم نموذج الملاحظات المعتمد في Phase 01. الملاحظات نفسها محفوظة كما هي ولم تُحذف.
+// الملاحظات الداخلية (teacherNotes للطالب، generalNotes للجلسة، teacherNote للواجب) لا تُرسل لولي الأمر أبدًا.
+// الملاحظة الموجهة لولي الأمر حقل مستقل صريح: parentNote. أي حقل جديد لا يصل لولي الأمر إلا بإضافته هنا.
+const { dayOf } = require("./dates");
 
 const PARENT_FOLLOW_UP_FIELDS = [
   "attendance",
+  // Phase 01 (منظم)
+  "memorization",
+  "review",
+  "overallGrade",
+  "parentNote",
+  // حقول قديمة
   "newMemorization",
   "revision",
   "revisionJuz",
@@ -22,6 +29,7 @@ function toParentFollowUp(followUp) {
   });
   if (report) {
     result.date = report.date || null;
+    result.day = report.day || (report.date ? dayOf(report.date) : null);
     result.topic = report.generalTopic || null;
     result.halaqa = report.halaqa && typeof report.halaqa === "object" ? report.halaqa.name || null : null;
     result.teacher = report.teacher && typeof report.teacher === "object" ? report.teacher.name || null : null;
@@ -41,4 +49,18 @@ function toParentSubscription(summary) {
   return { ...rest, lastPayment: strip(lastPayment), history: history.map(strip) };
 }
 
-module.exports = { PARENT_FOLLOW_UP_FIELDS, toParentFollowUp, toParentSubscription };
+// الواجب لولي الأمر: بدون ملاحظة المعلم الداخلية ولا بيانات من أسنده
+function toParentHomework(item) {
+  if (!item) return null;
+  return {
+    id: item._id,
+    type: item.type,
+    portion: item.portion?.surah ? { surah: item.portion.surah, fromAyah: item.portion.fromAyah, toAyah: item.portion.toAyah } : null,
+    description: item.description || null,
+    dueDay: item.dueDay,
+    status: item.status,
+    checkedAt: item.checkedAt || null,
+  };
+}
+
+module.exports = { PARENT_FOLLOW_UP_FIELDS, toParentFollowUp, toParentSubscription, toParentHomework };

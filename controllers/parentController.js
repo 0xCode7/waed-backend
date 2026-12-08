@@ -2,10 +2,16 @@ const Student = require("../models/studentModel");
 const FollowUp = require("../models/studentFollowUpModel");
 const Subscription = require("../models/subscriptionModel");
 const Payment = require("../models/paymentModel");
+const Homework = require("../models/homeworkModel");
 const catchAsync = require("../utils/catchAsync");
 const { summarizeAttendance, summarizeProgress } = require("../utils/progress");
 const { summarizeSubscription } = require("../utils/subscriptionStatus");
-const { toParentFollowUp, toParentSubscription } = require("../utils/parentView");
+const { toParentFollowUp, toParentSubscription, toParentHomework } = require("../utils/parentView");
+const { summarizeRecords, sessionDay } = require("../utils/education");
+const { today } = require("../utils/dates");
+
+// ولي الأمر يرى فقط الجلسات التي أنهاها المعلم (الجارية لا تظهر). الجلسات القديمة بدون status تُعامل كمكتملة.
+const isPublished = (session) => session && session.status !== "open";
 
 const NOT_RECORDED = "—";
 
@@ -50,17 +56,22 @@ exports.getDashboard = catchAsync(async (req, res) => {
     .sort("fullName");
 
   const studentIds = students.map((student) => student._id);
-  const [followUps, subscriptions, payments] = await Promise.all([
+  const [followUps, subscriptions, payments, homework] = await Promise.all([
     FollowUp.find({ student: { $in: studentIds } }).populate({
       path: "report",
-      select: "date generalTopic teacher",
+      select: "date day status generalTopic teacher",
       populate: { path: "teacher", select: "name" },
     }),
     Subscription.find({ student: { $in: studentIds } }),
     Payment.find({ student: { $in: studentIds } }).sort("-date"),
+    // الواجبات المعلقة + آخر الواجبات المتابَعة (محدودة)
+    Homework.find({ student: { $in: studentIds } }).sort({ dueDay: -1 }).limit(60 * Math.max(studentIds.length, 1))
+      .populate("session", "status").lean(),
   ]);
 
-  const followUpsByStudent = byStudent(followUps.filter((item) => item.report));
+  const followUpsByStudent = byStudent(followUps.filter((item) => isPublished(item.report)));
+  const homeworkByStudent = byStudent(homework.filter((item) => isPublished(item.session)));
+  const monthStart = `${today().slice(0, 8)}01`;
   const paymentsByStudent = byStudent(payments);
   const subscriptionByStudent = new Map(subscriptions.map((item) => [String(item.student), item]));
 
@@ -69,6 +80,8 @@ exports.getDashboard = catchAsync(async (req, res) => {
     const key = String(student._id);
     const records = (followUpsByStudent.get(key) || [])
       .sort((a, b) => new Date(b.report.date) - new Date(a.report.date));
+    const childHomework = homeworkByStudent.get(key) || [];
+    const month = summarizeRecords(records.filter((item) => sessionDay(item.report) >= monthStart));
 
     return {
       id: student._id,
@@ -83,6 +96,12 @@ exports.getDashboard = catchAsync(async (req, res) => {
         progress: summarizeProgress(student, records, now),
         attendance: summarizeAttendance(records),
         lastReport: formatReport(records[0]),
+        homework: {
+          pending: childHomework.filter((item) => item.status === "pending").sort((a, b) => (a.dueDay < b.dueDay ? -1 : 1)).map(toParentHomework),
+          recent: childHomework.filter((item) => item.status !== "pending").slice(0, 5).map(toParentHomework),
+        },
+        // ملخص هذا الشهر من الجلسات المكتملة فقط
+        month: { from: monthStart, sessions: month.recordedSessions, attendance: month.attendance, memorization: month.memorization, review: month.review },
         // @deprecated توافق مع الواجهة القديمة: لا يوجد مصدر بيانات لهذه الأقسام بعد
         lastAchievement: null,
         upcoming: [],

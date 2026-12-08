@@ -5,7 +5,7 @@ const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, minlength: 3 },
   role: {
     type: String,
-    enum: ["admin", "teacher", "parent", "student"],
+    enum: ["admin", "supervisor", "teacher", "parent", "student"],
     required: true,
   },
   gender: { type: String, enum: ["male", "female"] },

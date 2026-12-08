@@ -1,0 +1,503 @@
+// الجلسات التعليمية: فتح الجلسة، الحضور الجماعي، متابعة كل طالب، الواجبات، وإنهاء الجلسة.
+// الصلاحيات كلها هنا في الـBackend:
+// - القراءة: الإدارة، ومعلم الحلقة الحالي، ومشرفها الحالي.
+// - التعديل: الإدارة دائمًا، ومعلم الحلقة الحالي لجلساته خلال مدة التعديل (افتراضيًا 7 أيام). المشرف للقراءة فقط.
+const mongoose = require("mongoose");
+const HalaqaReport = require("../models/halaqaReportModel");
+const FollowUp = require("../models/studentFollowUpModel");
+const Student = require("../models/studentModel");
+const Homework = require("../models/homeworkModel");
+const catchAsync = require("../utils/catchAsync");
+const AppError = require("../utils/appError");
+const { assertObjectId } = require("../utils/validation");
+const { canAccessHalaqa, halaqaFieldScope } = require("../utils/scope");
+const { effectiveDays } = require("../utils/schedule");
+const { ayahCount } = require("../utils/quran");
+const {
+  today, assertDay, dateFromDay, addDays, daysBetween, weekdayOf, dayOf,
+} = require("../utils/dates");
+const {
+  ATTENDED, assertAttendance, parseGrade, parsePortion, parseNote, sessionDay,
+} = require("../utils/education");
+
+const { HOMEWORK_TYPES, HOMEWORK_STATUSES } = Homework;
+const editWindowDays = () => Number(process.env.TEACHER_EDIT_WINDOW_DAYS) || 7;
+const MAX_ROSTER = 300;
+
+const NOT_FOUND = "الجلسة غير موجودة أو ليست ضمن صلاحياتك";
+
+async function loadSession(user, id) {
+  const session = await HalaqaReport.findById(assertObjectId(id));
+  if (!session) throw new AppError(NOT_FOUND, 404);
+  const halaqa = await canAccessHalaqa(user, session.halaqa);
+  if (!halaqa) throw new AppError(NOT_FOUND, 404);
+  return { session, halaqa };
+}
+
+// هل يستطيع المستخدم تعديل هذه الجلسة؟ مع السبب للعرض في الواجهة
+function editAccess(user, session, halaqa) {
+  if (user.role === "admin") return { canEdit: true };
+  if (user.role !== "teacher") return { canEdit: false, reason: "عرض فقط" };
+  if (String(halaqa.teacher) !== String(user._id) || String(session.teacher) !== String(user._id)) {
+    return { canEdit: false, reason: "هذه الجلسة سجّلها معلم آخر" };
+  }
+  if (daysBetween(sessionDay(session), today()) > editWindowDays()) {
+    return { canEdit: false, reason: `مرّ أكثر من ${editWindowDays()} أيام على الجلسة. التعديل الآن من الإدارة فقط` };
+  }
+  return { canEdit: true };
+}
+
+function assertCanEdit(user, session, halaqa) {
+  const access = editAccess(user, session, halaqa);
+  if (!access.canEdit) throw new AppError(access.reason, 403);
+}
+
+// طلاب الجلسة: طلاب الحلقة النشطون حاليًا + أي طالب له سجل في الجلسة (حتى لو انتقل بعدها)
+async function rosterFor(session) {
+  const withRecords = await FollowUp.distinct("student", { report: session._id });
+  const students = await Student.find({
+    $or: [{ halaqa: session.halaqa, active: true }, { _id: { $in: withRecords } }],
+  }).select("fullName level memorizedJuz halaqa active").sort("fullName").limit(MAX_ROSTER).lean();
+  return students.map((student) => ({
+    ...student,
+    inHalaqa: student.active && String(student.halaqa) === String(session.halaqa),
+  }));
+}
+
+async function assertRosterStudent(session, studentId) {
+  const id = assertObjectId(studentId, "الطالب غير صحيح");
+  const roster = await rosterFor(session);
+  const student = roster.find((item) => String(item._id) === id);
+  if (!student) throw new AppError("الطالب ليس ضمن هذه الحلقة", 400);
+  return student;
+}
+
+// موعد الواجب الافتراضي: يوم الحلقة التالي، أو اليوم التالي لو أيام الحلقة غير محددة
+function nextMeetingDay(halaqa, fromDay) {
+  const days = effectiveDays(halaqa);
+  if (!days.length) return addDays(fromDay, 1);
+  for (let offset = 1; offset <= 7; offset += 1) {
+    const candidate = addDays(fromDay, offset);
+    if (days.includes(weekdayOf(candidate))) return candidate;
+  }
+  return addDays(fromDay, 1);
+}
+
+// المقطع التالي المقترح بعد آخر حفظ (داخل نفس السورة)
+function continuationOf(portion) {
+  if (!portion?.surah || !portion.toAyah) return null;
+  const max = ayahCount(portion.surah);
+  if (portion.toAyah >= max) return null;
+  const length = portion.toAyah - portion.fromAyah + 1;
+  return { surah: portion.surah, fromAyah: portion.toAyah + 1, toAyah: Math.min(max, portion.toAyah + length) };
+}
+
+async function sessionCounts(sessionIds) {
+  const rows = await FollowUp.aggregate([
+    { $match: { report: { $in: sessionIds } } },
+    { $group: { _id: { report: "$report", attendance: "$attendance" }, count: { $sum: 1 } } },
+  ]);
+  const map = new Map();
+  rows.forEach(({ _id, count }) => {
+    const key = String(_id.report);
+    if (!map.has(key)) map.set(key, { present: 0, late: 0, absent: 0, excused: 0, recorded: 0 });
+    map.get(key)[_id.attendance] += count;
+    map.get(key).recorded += count;
+  });
+  return (id) => map.get(String(id)) || { present: 0, late: 0, absent: 0, excused: 0, recorded: 0 };
+}
+
+const serializeSession = (session, halaqa, extra = {}) => ({
+  _id: session._id,
+  halaqa: { _id: halaqa._id, name: halaqa.name },
+  teacher: session.teacher,
+  day: sessionDay(session),
+  status: session.status || "completed",
+  generalTopic: session.generalTopic || null,
+  generalNotes: session.generalNotes || null,
+  completedAt: session.completedAt || null,
+  ...extra,
+});
+
+// يجد جلسة اليوم للحلقة (بما فيها الجلسات القديمة قبل حقل day)
+async function findSessionForDay(halaqaId, day) {
+  const current = await HalaqaReport.findOne({ halaqa: halaqaId, day });
+  if (current) return current;
+  const legacy = await HalaqaReport.find({
+    halaqa: halaqaId,
+    day: { $exists: false },
+    date: { $gte: dateFromDay(addDays(day, -1)), $lte: dateFromDay(addDays(day, 1)) },
+  });
+  return legacy.find((item) => dayOf(item.date) === day) || null;
+}
+
+// POST /api/sessions { halaqa, date? } — يفتح جلسة اليوم أو يرجع الموجودة (بدون تكرار)
+exports.openSession = catchAsync(async (req, res) => {
+  const halaqaId = assertObjectId(req.body.halaqa, "اختر الحلقة");
+  const halaqa = await canAccessHalaqa(req.user, halaqaId);
+  if (!halaqa) throw new AppError("الحلقة غير موجودة أو ليست ضمن صلاحياتك", 404);
+  if (!halaqa.active) throw new AppError("الحلقة متوقفة، لا يمكن تسجيل جلسات لها", 400);
+
+  const todayDay = today();
+  const day = req.body.date === undefined || req.body.date === "" ? todayDay : assertDay(req.body.date);
+  if (day > todayDay) throw new AppError("لا يمكن تسجيل جلسة بتاريخ لم يأتِ بعد", 400);
+  if (req.user.role === "teacher" && daysBetween(day, todayDay) > editWindowDays()) {
+    throw new AppError(`لا يمكن تسجيل جلسة أقدم من ${editWindowDays()} أيام. تواصل مع الإدارة`, 400);
+  }
+
+  const existing = await findSessionForDay(halaqa._id, day);
+  if (existing) return res.status(200).json({ success: true, created: false, data: serializeSession(existing, halaqa) });
+
+  try {
+    const session = await HalaqaReport.create({
+      halaqa: halaqa._id,
+      teacher: req.user.role === "teacher" ? req.user._id : halaqa.teacher,
+      date: dateFromDay(day),
+      day,
+      status: "open",
+    });
+    return res.status(201).json({ success: true, created: true, data: serializeSession(session, halaqa) });
+  } catch (error) {
+    // طلبان في نفس اللحظة: الـunique index يمنع التكرار ونرجع الجلسة الموجودة
+    if (error.code === 11000) {
+      const session = await HalaqaReport.findOne({ halaqa: halaqa._id, day });
+      return res.status(200).json({ success: true, created: false, data: serializeSession(session, halaqa) });
+    }
+    throw error;
+  }
+});
+
+// GET /api/sessions?halaqa=&from=&to=&status=&page=&limit=
+exports.listSessions = catchAsync(async (req, res) => {
+  const filter = await halaqaFieldScope(req.user);
+  if (typeof req.query.halaqa === "string" && req.query.halaqa) {
+    const halaqaId = assertObjectId(req.query.halaqa, "الحلقة غير صحيحة");
+    if (filter.halaqa && !filter.halaqa.$in.some((id) => String(id) === halaqaId)) {
+      return res.json({ success: true, results: 0, total: 0, data: [] });
+    }
+    filter.halaqa = halaqaId;
+  }
+  if (req.query.status === "open" || req.query.status === "completed") filter.status = req.query.status;
+  if (req.query.from) filter.day = { ...(filter.day || {}), $gte: assertDay(req.query.from) };
+  if (req.query.to) filter.day = { ...(filter.day || {}), $lte: assertDay(req.query.to) };
+
+  const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 100);
+  const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+  const [total, sessions] = await Promise.all([
+    HalaqaReport.countDocuments(filter),
+    HalaqaReport.find(filter).sort({ date: -1 }).skip((page - 1) * limit).limit(limit)
+      .populate("halaqa", "name").populate("teacher", "name").lean(),
+  ]);
+  const countsFor = await sessionCounts(sessions.map((item) => item._id));
+  const data = sessions.map((session) => ({
+    _id: session._id,
+    day: sessionDay(session),
+    status: session.status || "completed",
+    halaqa: session.halaqa ? { _id: session.halaqa._id, name: session.halaqa.name } : null,
+    teacher: session.teacher ? { _id: session.teacher._id, name: session.teacher.name } : null,
+    generalTopic: session.generalTopic || null,
+    counts: countsFor(session._id),
+  }));
+  res.json({ success: true, results: data.length, total, page, pages: Math.ceil(total / limit), data });
+});
+
+// GET /api/sessions/:id — الجلسة كاملة للمعلم/الإدارة/المشرف: الطلاب وسجلاتهم وواجباتهم والاقتراحات
+exports.getSession = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  const roster = await rosterFor(session);
+  const studentIds = roster.map((item) => item._id);
+
+  const [records, homework, lastMemorization] = await Promise.all([
+    FollowUp.find({ report: session._id }).lean(),
+    Homework.find({
+      student: { $in: studentIds },
+      $or: [{ session: session._id }, { status: "pending" }, { checkedSession: session._id }],
+    }).sort({ dueDay: 1 }).lean(),
+    FollowUp.aggregate([
+      { $match: { student: { $in: studentIds }, "memorization.surah": { $exists: true }, report: { $ne: session._id } } },
+      { $sort: { createdAt: -1 } },
+      { $group: { _id: "$student", memorization: { $first: "$memorization" } } },
+    ]),
+  ]);
+
+  const recordBy = new Map(records.map((item) => [String(item.student), item]));
+  const lastBy = new Map(lastMemorization.map((item) => [String(item._id), item.memorization]));
+  const day = sessionDay(session);
+  const students = roster.map((student) => {
+    const key = String(student._id);
+    const mine = homework.filter((item) => String(item.student) === key);
+    // واجبات سابقة تنتظر المتابعة (أُسندت في جلسة أخرى) أو تمت متابعتها في هذه الجلسة
+    const toCheck = mine.filter((item) => String(item.session) !== String(session._id)
+      && (item.status === "pending" || String(item.checkedSession) === String(session._id)));
+    const assigned = mine.filter((item) => String(item.session) === String(session._id));
+    const pendingMemorization = toCheck.find((item) => item.type === "memorization" && item.portion?.surah);
+    const pendingReview = toCheck.find((item) => item.type === "review" && item.portion?.surah);
+    const last = lastBy.get(key);
+    return {
+      student,
+      record: recordBy.get(key) || null,
+      homeworkToCheck: toCheck,
+      assignedHomework: assigned,
+      suggestions: {
+        memorization: pendingMemorization?.portion || continuationOf(last) || null,
+        review: pendingReview?.portion || null,
+      },
+      lastMemorization: last || null,
+    };
+  });
+
+  const access = editAccess(req.user, session, halaqa);
+  const counts = (await sessionCounts([session._id]))(session._id);
+  res.json({
+    success: true,
+    data: {
+      session: serializeSession(session, halaqa, { counts, rosterSize: roster.filter((item) => item.inHalaqa).length }),
+      students,
+      canEdit: access.canEdit,
+      readOnlyReason: access.canEdit ? null : access.reason,
+      defaultDueDay: nextMeetingDay(halaqa, day),
+    },
+  });
+});
+
+// PUT /api/sessions/:id/attendance { records: [{ student, attendance }] } — حفظ جماعي للحضور
+exports.saveAttendance = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  assertCanEdit(req.user, session, halaqa);
+
+  const { records } = req.body;
+  if (!Array.isArray(records) || !records.length || records.length > MAX_ROSTER) {
+    throw new AppError("أرسل حالة الحضور للطلاب", 400);
+  }
+  const roster = await rosterFor(session);
+  const allowed = new Set(roster.map((item) => String(item._id)));
+  const seen = new Set();
+  const operations = records.map((item) => {
+    const student = assertObjectId(item?.student, "الطالب غير صحيح");
+    if (!allowed.has(student)) throw new AppError("أحد الطلاب ليس ضمن هذه الحلقة", 400);
+    if (seen.has(student)) throw new AppError("الطالب مكرر في القائمة", 400);
+    seen.add(student);
+    const attendance = assertAttendance(item.attendance);
+    return {
+      updateOne: {
+        filter: { report: session._id, student: new mongoose.Types.ObjectId(student) },
+        update: { $set: { attendance, recordedBy: req.user._id } },
+        upsert: true,
+      },
+    };
+  });
+  await FollowUp.bulkWrite(operations, { ordered: false });
+
+  const counts = (await sessionCounts([session._id]))(session._id);
+  res.json({ success: true, message: "تم حفظ الحضور", data: { counts } });
+});
+
+function parseHomeworkItem(item, { session, halaqa }) {
+  if (!item || typeof item !== "object") throw new AppError("بيانات الواجب غير صحيحة", 400);
+  const type = item.type || "memorization";
+  if (!HOMEWORK_TYPES.includes(type)) throw new AppError("نوع الواجب غير صحيح", 400);
+  const portion = parsePortion(item.portion, { label: "مقطع الواجب" });
+  const description = parseNote(item.description, 300, "وصف الواجب");
+  if (!portion && !description) throw new AppError("حدد مقطع الواجب أو اكتب وصفه", 400);
+  const day = sessionDay(session);
+  const dueDay = item.dueDay ? assertDay(item.dueDay, "موعد الواجب غير صحيح") : nextMeetingDay(halaqa, day);
+  if (dueDay < day || daysBetween(day, dueDay) > 60) throw new AppError("موعد الواجب يجب أن يكون خلال 60 يومًا من الجلسة", 400);
+  return { type, portion: portion || undefined, description: description || undefined, dueDay };
+}
+
+// تحديث صريح: الحقل غير المحدد يُمسح (لو تغير الواجب من مقطع إلى وصف مثلًا)
+function homeworkUpdate({ halaqa, user, item }) {
+  const set = { halaqa: halaqa._id, assignedBy: user._id, dueDay: item.dueDay };
+  const unset = {};
+  if (item.portion) set.portion = item.portion; else unset.portion = 1;
+  if (item.description) set.description = item.description; else unset.description = 1;
+  return { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}), $setOnInsert: { status: "pending" } };
+}
+
+async function upsertHomework({ session, halaqa, studentId, user, item }) {
+  return Homework.findOneAndUpdate(
+    { session: session._id, student: studentId, type: item.type },
+    homeworkUpdate({ halaqa, user, item }),
+    { upsert: true, returnDocument: "after", runValidators: true },
+  );
+}
+
+// PUT /api/sessions/:id/students/:studentId — متابعة طالب واحد
+// { attendance?, memorization?, review?, overallGrade?, parentNote?, teacherNotes?, homework?: [...], homeworkChecks?: [...] }
+// أي حقل null = مسح، وأي حقل غير مرسل = يبقى كما هو
+exports.saveStudentRecord = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  assertCanEdit(req.user, session, halaqa);
+  const student = await assertRosterStudent(session, req.params.studentId);
+  const body = req.body || {};
+
+  const existing = await FollowUp.findOne({ report: session._id, student: student._id });
+  const attendance = body.attendance === undefined ? existing?.attendance : assertAttendance(body.attendance);
+  if (!attendance) throw new AppError("سجّل حضور الطالب أولًا", 400);
+
+  const set = { attendance, recordedBy: req.user._id };
+  const unset = {};
+  const assign = (field, value) => {
+    if (value === undefined) return;
+    if (value === null) unset[field] = 1;
+    else set[field] = value;
+  };
+  assign("memorization", parsePortion(body.memorization, { graded: true, label: "الحفظ الجديد" }));
+  assign("review", parsePortion(body.review, { graded: true, label: "المراجعة" }));
+  if (body.overallGrade !== undefined) assign("overallGrade", parseGrade(body.overallGrade, "التقييم العام"));
+  assign("parentNote", parseNote(body.parentNote, 500, "ملاحظة ولي الأمر"));
+  assign("teacherNotes", parseNote(body.teacherNotes, 1000, "الملاحظة الداخلية"));
+
+  // لا تسميع لطالب غائب
+  if (!ATTENDED.includes(attendance)) {
+    const hasRecitation = (set.memorization || (existing?.memorization?.surah && !unset.memorization))
+      || (set.review || (existing?.review?.surah && !unset.review));
+    if (hasRecitation) throw new AppError("لا يمكن تسجيل حفظ أو مراجعة لطالب غائب", 400);
+  }
+
+  // الواجبات الجديدة لهذه الجلسة: المرسَل هو القائمة الكاملة (الأنواع غير المرسلة تُحذف لو لم تُتابع بعد)
+  let homeworkItems;
+  if (body.homework !== undefined) {
+    if (body.homework !== null && !Array.isArray(body.homework)) throw new AppError("بيانات الواجب غير صحيحة", 400);
+    homeworkItems = (body.homework || []).map((item) => parseHomeworkItem(item, { session, halaqa }));
+    if (new Set(homeworkItems.map((item) => item.type)).size !== homeworkItems.length) {
+      throw new AppError("لكل نوع واجب واحد فقط في الجلسة", 400);
+    }
+  }
+
+  // متابعة واجبات سابقة
+  let checks = [];
+  if (body.homeworkChecks !== undefined) {
+    if (!Array.isArray(body.homeworkChecks)) throw new AppError("بيانات متابعة الواجب غير صحيحة", 400);
+    checks = body.homeworkChecks.map((item) => ({
+      id: assertObjectId(item?.id, "الواجب غير صحيح"),
+      status: HOMEWORK_STATUSES.includes(item?.status) ? item.status : (() => { throw new AppError("حالة الواجب غير صحيحة", 400); })(),
+      teacherNote: parseNote(item?.teacherNote, 500, "ملاحظة الواجب"),
+    }));
+    const owned = await Homework.countDocuments({ _id: { $in: checks.map((item) => item.id) }, student: student._id });
+    if (owned !== checks.length) throw new AppError("أحد الواجبات لا يخص هذا الطالب", 400);
+  }
+
+  const update = { $set: set };
+  if (Object.keys(unset).length) update.$unset = unset;
+  const record = await FollowUp.findOneAndUpdate(
+    { report: session._id, student: student._id },
+    update,
+    { upsert: true, returnDocument: "after", runValidators: true },
+  );
+
+  if (homeworkItems) {
+    await Promise.all(homeworkItems.map((item) => upsertHomework({ session, halaqa, studentId: student._id, user: req.user, item })));
+    await Homework.deleteMany({
+      session: session._id,
+      student: student._id,
+      status: "pending",
+      type: { $nin: homeworkItems.map((item) => item.type) },
+    });
+  }
+  if (checks.length) {
+    await Homework.bulkWrite(checks.map((item) => ({
+      updateOne: {
+        filter: { _id: item.id, student: student._id },
+        update: item.status === "pending"
+          ? { $set: { status: "pending" }, $unset: { checkedAt: 1, checkedBy: 1, checkedSession: 1 } }
+          : {
+            $set: {
+              status: item.status, checkedAt: new Date(), checkedBy: req.user._id, checkedSession: session._id,
+              ...(item.teacherNote !== undefined && item.teacherNote !== null ? { teacherNote: item.teacherNote } : {}),
+            },
+          },
+      },
+    })));
+  }
+
+  const homework = await Homework.find({ student: student._id, $or: [{ session: session._id }, { checkedSession: session._id }] }).lean();
+  res.json({ success: true, message: "تم حفظ متابعة الطالب", data: { record, homework } });
+});
+
+// POST /api/sessions/:id/homework { homework: {...}, students?: [ids] } — واجب موحد لعدة طلاب
+// الافتراضي: كل الطلاب الحاضرين والمتأخرين في الجلسة
+exports.assignBulkHomework = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  assertCanEdit(req.user, session, halaqa);
+  const item = parseHomeworkItem(req.body.homework, { session, halaqa });
+
+  let studentIds;
+  if (req.body.students !== undefined) {
+    if (!Array.isArray(req.body.students) || !req.body.students.length || req.body.students.length > MAX_ROSTER) {
+      throw new AppError("اختر الطلاب", 400);
+    }
+    const roster = new Set((await rosterFor(session)).map((s) => String(s._id)));
+    studentIds = [...new Set(req.body.students.map((id) => assertObjectId(id, "الطالب غير صحيح")))];
+    if (studentIds.some((id) => !roster.has(id))) throw new AppError("أحد الطلاب ليس ضمن هذه الحلقة", 400);
+  } else {
+    studentIds = (await FollowUp.find({ report: session._id, attendance: { $in: ATTENDED } }).select("student").lean())
+      .map((r) => String(r.student));
+  }
+  if (!studentIds.length) throw new AppError("سجّل الحضور أولًا، ثم أسند الواجب للحاضرين", 400);
+
+  await Homework.bulkWrite(studentIds.map((studentId) => ({
+    updateOne: {
+      filter: { session: session._id, student: new mongoose.Types.ObjectId(studentId), type: item.type },
+      update: homeworkUpdate({ halaqa, user: req.user, item }),
+      upsert: true,
+    },
+  })));
+  res.json({ success: true, message: `تم إسناد الواجب لـ ${studentIds.length} طالب`, data: { count: studentIds.length } });
+});
+
+// PATCH /api/sessions/:id { generalTopic?, generalNotes?, status? } — بيانات الجلسة وإنهاؤها
+exports.updateSession = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  assertCanEdit(req.user, session, halaqa);
+
+  const topic = parseNote(req.body.generalTopic, 200, "موضوع الجلسة");
+  const notes = parseNote(req.body.generalNotes, 1000, "ملاحظة الجلسة");
+  if (topic !== undefined) session.generalTopic = topic || undefined;
+  if (notes !== undefined) session.generalNotes = notes || undefined;
+  if (req.body.status !== undefined) {
+    if (!["open", "completed"].includes(req.body.status)) throw new AppError("حالة الجلسة غير صحيحة", 400);
+    if (req.body.status === "completed" && session.status !== "completed") {
+      session.status = "completed";
+      session.completedAt = new Date();
+      session.completedBy = req.user._id;
+    } else if (req.body.status === "open") {
+      session.status = "open";
+      session.completedAt = undefined;
+      session.completedBy = undefined;
+    }
+  }
+  if (!session.day) session.day = sessionDay(session);
+  await session.save();
+  const counts = (await sessionCounts([session._id]))(session._id);
+  res.json({ success: true, message: session.status === "completed" ? "تم إنهاء الجلسة" : "تم الحفظ", data: serializeSession(session, halaqa, { counts }) });
+});
+
+// PATCH /api/homework/:id { status, teacherNote? } — متابعة واجب من ملف الطالب
+exports.checkHomework = catchAsync(async (req, res) => {
+  const homework = await Homework.findById(assertObjectId(req.params.id));
+  if (!homework) throw new AppError("الواجب غير موجود", 404);
+  // التعديل للإدارة، أو لمعلم حلقة الطالب الحالية فقط (المشرف للقراءة)
+  if (req.user.role !== "admin") {
+    const student = await Student.findById(homework.student).select("halaqa");
+    const halaqa = student?.halaqa ? await canAccessHalaqa(req.user, student.halaqa) : null;
+    if (!halaqa || req.user.role !== "teacher") throw new AppError("الواجب غير موجود أو ليس ضمن صلاحياتك", 404);
+  }
+
+  if (!HOMEWORK_STATUSES.includes(req.body.status)) throw new AppError("حالة الواجب غير صحيحة", 400);
+  const note = parseNote(req.body.teacherNote, 500, "ملاحظة الواجب");
+  homework.status = req.body.status;
+  if (req.body.status === "pending") {
+    homework.checkedAt = undefined;
+    homework.checkedBy = undefined;
+    homework.checkedSession = undefined;
+  } else {
+    homework.checkedAt = new Date();
+    homework.checkedBy = req.user._id;
+  }
+  if (note !== undefined) homework.teacherNote = note || undefined;
+  await homework.save();
+  res.json({ success: true, data: homework });
+});
+
+module.exports.helpers = { editAccess, rosterFor, nextMeetingDay, continuationOf, sessionCounts, findSessionForDay };

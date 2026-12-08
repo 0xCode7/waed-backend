@@ -10,6 +10,8 @@ const { generateTemporaryPassword, escapeRegex } = require("../utils/accounts");
 const { parsePhone, assertObjectId } = require("../utils/validation");
 const { computeStatus } = require("../utils/subscriptionStatus");
 const { toParentFollowUp } = require("../utils/parentView");
+const { scopedHalaqaIds } = require("../utils/scope");
+const { studentRecords, staffRecord } = require("./educationController");
 
 const STUDENT_FIELDS = ["fullName", "age", "gender", "halaqa", "active", "memorizedJuz", "level"];
 
@@ -22,16 +24,38 @@ const pick = (body, fields) => fields.reduce((result, field) => {
 const studentQueryFor = async (user) => {
   // ولي الأمر يرى أبناءه النشطين فقط (نفس منطق لوحة ولي الأمر)
   if (user.role === "parent") return { parent: user._id, active: true };
-  if (user.role === "teacher") {
-    const halaqas = await Halaqa.find({ teacher: user._id }).select("_id");
-    return { halaqa: { $in: halaqas.map((item) => item._id) } };
-  }
+  // المعلم والمشرف: طلاب الحلقات المسندة لهم حاليًا
+  if (user.role === "teacher" || user.role === "supervisor") return { halaqa: { $in: await scopedHalaqaIds(user) } };
   return {};
 };
 
-const populateStudent = (query) => query
-  .populate("parent", "name phone")
-  .populate({ path: "halaqa", select: "name teacher", populate: { path: "teacher", select: "name" } });
+// بيانات ولي الأمر (الاسم والهاتف) للإدارة وولي الأمر نفسه فقط — لا تظهر للمعلم أو المشرف
+const isStaffEducator = (user) => user.role === "teacher" || user.role === "supervisor";
+const populateStudent = (query, user) => {
+  const populated = query.populate({ path: "halaqa", select: "name teacher", populate: { path: "teacher", select: "name" } });
+  return user && isStaffEducator(user) ? populated.select("-parent -userAccount") : populated.populate("parent", "name phone");
+};
+
+// آخر متابعة لكل طالب (استعلام واحد، بدون N+1) — آخر 180 يومًا
+async function lastFollowUps(studentIds) {
+  if (!studentIds.length) return new Map();
+  const since = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000);
+  const rows = await FollowUp.aggregate([
+    { $match: { student: { $in: studentIds }, createdAt: { $gte: since } } },
+    { $lookup: { from: "halaqareports", localField: "report", foreignField: "_id", as: "session", pipeline: [{ $project: { date: 1, day: 1, status: 1 } }] } },
+    { $unwind: "$session" },
+    { $sort: { "session.date": -1 } },
+    { $group: { _id: "$student", record: { $first: "$$ROOT" } } },
+  ]);
+  return new Map(rows.map(({ _id, record }) => [String(_id), {
+    day: record.session.day || record.session.date?.toISOString().slice(0, 10),
+    sessionStatus: record.session.status || "completed",
+    attendance: record.attendance,
+    memorization: record.memorization || null,
+    review: record.review || null,
+    overallGrade: record.overallGrade || null,
+  }]));
+}
 
 const ensureHalaqa = async (halaqaId) => {
   if (!halaqaId) return null;
@@ -73,10 +97,19 @@ exports.getStudents = catchAsync(async (req, res) => {
   if (typeof req.query.halaqa === "string" && req.query.halaqa && req.user.role === "admin") {
     filter.halaqa = req.query.halaqa === "none" ? null : assertObjectId(req.query.halaqa, "الحلقة غير صحيحة");
   }
+  // المعلم/المشرف: تصفية بحلقة من حلقاته فقط
+  if (typeof req.query.halaqa === "string" && req.query.halaqa && isStaffEducator(req.user)) {
+    const halaqaId = assertObjectId(req.query.halaqa, "الحلقة غير صحيحة");
+    filter.halaqa = { $in: filter.halaqa.$in.filter((id) => String(id) === halaqaId) };
+  }
 
-  const students = await populateStudent(Student.find(filter)).sort("fullName");
+  const students = await populateStudent(Student.find(filter), req.user).sort("fullName");
 
   let data = students.map((student) => student.toObject());
+  if (isStaffEducator(req.user)) {
+    const last = await lastFollowUps(students.map((item) => item._id));
+    data = data.map((student) => ({ ...student, lastFollowUp: last.get(String(student._id)) || null }));
+  }
   if (req.user.role === "admin") {
     const subscriptions = await Subscription.find({ student: { $in: students.map((item) => item._id) } });
     const statusByStudent = new Map(subscriptions.map((item) => [String(item.student), computeStatus(item)]));
@@ -88,7 +121,7 @@ exports.getStudents = catchAsync(async (req, res) => {
 
 exports.getStudent = catchAsync(async (req, res) => {
   const filter = { ...(await studentQueryFor(req.user)), _id: assertObjectId(req.params.id) };
-  const student = await populateStudent(Student.findOne(filter));
+  const student = await populateStudent(Student.findOne(filter), req.user);
   if (!student) throw new AppError("الطالب غير موجود أو ليس لديك صلاحية", 404);
   res.json({ success: true, data: student });
 });
@@ -125,27 +158,38 @@ exports.updateStudent = catchAsync(async (req, res) => {
 });
 
 // PATCH /api/students/:id/progress  (إدارة أو معلم الحلقة) — إجمالي المحفوظ والمستوى
+// PATCH /api/students/:id/progress  (إدارة أو معلم الحلقة) — إجمالي المحفوظ والمستوى
 exports.updateProgress = catchAsync(async (req, res) => {
+  const updates = pick(req.body, ["memorizedJuz", "level"]);
+  if (updates.level !== undefined && updates.level !== null && (typeof updates.level !== "string" || updates.level.length > 50)) {
+    throw new AppError("المستوى غير صحيح", 400);
+  }
+  if (updates.memorizedJuz !== undefined && (typeof updates.memorizedJuz !== "number" || updates.memorizedJuz < 0 || updates.memorizedJuz > 30)) {
+    throw new AppError("إجمالي المحفوظ يجب أن يكون من 0 إلى 30 جزءًا", 400);
+  }
   const filter = { ...(await studentQueryFor(req.user)), _id: assertObjectId(req.params.id) };
-  const student = await populateStudent(Student.findOneAndUpdate(filter, pick(req.body, ["memorizedJuz", "level"]), {
+  const student = await populateStudent(Student.findOneAndUpdate(filter, updates, {
     returnDocument: "after",
     runValidators: true,
-  }));
+  }), req.user);
   if (!student) throw new AppError("الطالب غير موجود أو ليس لديك صلاحية", 404);
   res.json({ success: true, data: student });
 });
 
+// GET /api/students/:id/follow-ups?page=&limit= — سجل المتابعة (الأحدث أولًا، مقسّم لصفحات)
+// ولي الأمر: الجلسات المكتملة فقط وبالحقول المسموحة فقط. الطاقم التعليمي: السجل كامل مع الملاحظات الداخلية.
 exports.getStudentFollowUps = catchAsync(async (req, res) => {
   const student = await Student.findOne({ ...(await studentQueryFor(req.user)), _id: assertObjectId(req.params.id) });
   if (!student) throw new AppError("الطالب غير موجود أو ليس لديك صلاحية", 404);
-  const followUps = await FollowUp.find({ student: student._id })
-    .populate({
-      path: "report",
-      select: "date generalTopic generalNotes halaqa teacher",
-      populate: [{ path: "halaqa", select: "name" }, { path: "teacher", select: "name" }],
-    })
-    .sort("-createdAt");
-  // ولي الأمر: حقول مسموحة فقط بدون أي ملاحظات
-  const data = req.user.role === "parent" ? followUps.map(toParentFollowUp) : followUps;
-  res.json({ success: true, results: data.length, data });
+  const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 50);
+  const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+  const isParent = req.user.role === "parent";
+  const { total, items } = await studentRecords(student._id, { onlyCompleted: isParent, skip: (page - 1) * limit, limit });
+  const data = isParent
+    ? items.map((item) => toParentFollowUp({
+      ...item,
+      report: { day: item.session.day, generalTopic: item.session.generalTopic, halaqa: item.session.halaqa, teacher: item.session.teacher },
+    }))
+    : items.map(staffRecord);
+  res.json({ success: true, results: data.length, total, page, pages: Math.ceil(total / limit), data });
 });

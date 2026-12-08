@@ -10,18 +10,18 @@ const {
 } = require("../utils/accounts");
 const { parsePhone, assertPassword, assertObjectId } = require("../utils/validation");
 
-const ROLES = ["admin", "teacher", "parent", "student"];
+const ROLES = ["admin", "supervisor", "teacher", "parent", "student"];
 
-// الحلقات وعدد الطلاب لكل معلم
-const teacherStats = async (teacherIds) => {
-  const halaqas = await Halaqa.find({ teacher: { $in: teacherIds } }).select("name teacher active");
+// الحلقات وعدد الطلاب لكل معلم (أو لكل مشرف: field = "supervisor")
+const teacherStats = async (teacherIds, field = "teacher") => {
+  const halaqas = await Halaqa.find({ [field]: { $in: teacherIds } }).select(`name active ${field}`);
   const counts = await Student.aggregate([
     { $match: { halaqa: { $in: halaqas.map((item) => item._id) }, active: true } },
     { $group: { _id: "$halaqa", count: { $sum: 1 } } },
   ]);
   const countMap = new Map(counts.map((item) => [String(item._id), item.count]));
   return (teacherId) => {
-    const own = halaqas.filter((item) => String(item.teacher) === String(teacherId));
+    const own = halaqas.filter((item) => String(item[field]) === String(teacherId));
     return {
       halaqas: own.map((item) => ({ _id: item._id, name: item.name, active: item.active })),
       studentsCount: own.reduce((sum, item) => sum + (countMap.get(String(item._id)) || 0), 0),
@@ -41,8 +41,8 @@ exports.getAllUsers = catchAsync(async (req, res) => {
 
   const users = await User.find(filter).sort(filter.role ? "name" : "-createdAt");
   let data = users.map(publicUser);
-  if (filter.role === "teacher") {
-    const statsFor = await teacherStats(users.map((item) => item._id));
+  if (filter.role === "teacher" || filter.role === "supervisor") {
+    const statsFor = await teacherStats(users.map((item) => item._id), filter.role);
     data = data.map((user) => ({ ...user, ...statsFor(user._id) }));
   }
   res.json({ success: true, results: data.length, data });
@@ -52,7 +52,7 @@ exports.getUser = catchAsync(async (req, res) => {
   const user = await User.findById(assertObjectId(req.params.id));
   if (!user) throw new AppError("المستخدم غير موجود", 404);
   let data = publicUser(user);
-  if (user.role === "teacher") data = { ...data, ...(await teacherStats([user._id]))(user._id) };
+  if (user.role === "teacher" || user.role === "supervisor") data = { ...data, ...(await teacherStats([user._id], user.role))(user._id) };
   if (user.role === "parent") {
     data.children = await Student.find({ parent: user._id }).select("fullName age active halaqa").populate("halaqa", "name");
   }
