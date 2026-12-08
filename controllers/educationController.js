@@ -18,6 +18,28 @@ const { sessionDay, summarizeRecords, summarizeHomework } = require("../utils/ed
 const { helpers: { sessionCounts } } = require("./sessionController");
 
 const MISSING_LOOKBACK_DAYS = 7;
+// تعريف "متكرر الغياب": غاب بدون عذر 3 مرات أو أكثر في الفترة (افتراضيًا آخر 30 يومًا)
+const FREQUENT_ABSENCE_MIN = 3;
+
+// الطلاب متكررو الغياب في جلسات معينة (استعلام واحد)
+async function frequentAbsentees(sessionIds, min = FREQUENT_ABSENCE_MIN) {
+  if (!sessionIds.length) return [];
+  const rows = await FollowUp.aggregate([
+    { $match: { report: { $in: sessionIds }, attendance: "absent" } },
+    { $group: { _id: "$student", absences: { $sum: 1 } } },
+    { $match: { absences: { $gte: min } } },
+    { $sort: { absences: -1 } },
+    { $limit: 100 },
+    { $lookup: { from: "students", localField: "_id", foreignField: "_id", as: "student", pipeline: [{ $project: { fullName: 1, halaqa: 1, active: 1 } }] } },
+    { $unwind: "$student" },
+    { $lookup: { from: "halaqas", localField: "student.halaqa", foreignField: "_id", as: "halaqa", pipeline: [{ $project: { name: 1 } }] } },
+  ]);
+  return rows.map((row) => ({
+    student: { _id: row._id, fullName: row.student.fullName, active: row.student.active },
+    halaqa: row.halaqa[0] ? { _id: row.halaqa[0]._id, name: row.halaqa[0].name } : null,
+    absences: row.absences,
+  }));
+}
 
 // الجلسات في فترة (بما فيها الجلسات القديمة بدون حقل day)
 async function sessionsInPeriod(filter, from, to) {
@@ -120,6 +142,34 @@ exports.getOverview = catchAsync(async (req, res) => {
     .map((item) => ({ sessionId: item._id, day: item.day, halaqa: { _id: item.halaqa, name: halaqas.find((h) => String(h._id) === String(item.halaqa))?.name } }));
 
   const todayList = halaqaRows.filter((row) => row.scheduledToday || row.today);
+
+  // متابعة إضافية (المشرف يحتاجها أساسًا): غياب متكرر، جلسات حضورها ناقص، ملاحظات داخلية حديثة، معلمو النطاق
+  const absenceSessions = await sessionsInPeriod({ halaqa: { $in: ids } }, addDays(todayDay, -29), todayDay);
+  const recentDone = recentSessions.filter((item) => item.day < todayDay);
+  const recentCounts = await sessionCounts(recentDone.map((item) => item._id));
+  const incompleteAttendance = recentDone
+    .map((item) => ({ item, counts: recentCounts(item._id), expected: countMap.get(String(item.halaqa)) || 0 }))
+    .filter(({ counts, expected }) => expected > 0 && counts.recorded < expected)
+    .map(({ item, counts, expected }) => ({
+      sessionId: item._id, day: item.day, recorded: counts.recorded, expected,
+      halaqa: { _id: item.halaqa, name: halaqas.find((h) => String(h._id) === String(item.halaqa))?.name },
+    }));
+  const [absentees, notes] = await Promise.all([
+    frequentAbsentees(absenceSessions.map((item) => item._id)),
+    req.user.role === "supervisor"
+      ? FollowUp.find({ report: { $in: recentSessions.map((item) => item._id) }, teacherNotes: { $nin: [null, ""] } })
+        .sort({ updatedAt: -1 }).limit(10).populate("student", "fullName").select("teacherNotes student report updatedAt").lean()
+      : [],
+  ]);
+  const teachers = req.user.role === "supervisor"
+    ? [...new Map(halaqaRows.filter((row) => row.teacher).map((row) => [String(row.teacher._id), row.teacher])).values()].map((teacher) => {
+      const own = halaqaRows.filter((row) => String(row.teacher?._id) === String(teacher._id));
+      const ownIds = new Set(own.map((row) => String(row._id)));
+      const lastDay = recentSessions.filter((item) => ownIds.has(String(item.halaqa))).map((item) => item.day).sort().pop() || null;
+      return { ...teacher, halaqas: own.map((row) => row.name), students: own.reduce((sum, row) => sum + row.studentsCount, 0), lastSessionDay: lastDay };
+    })
+    : [];
+
   res.json({
     success: true,
     data: {
@@ -136,7 +186,15 @@ exports.getOverview = catchAsync(async (req, res) => {
         missingSessions: missing.sort((a, b) => (a.day < b.day ? 1 : -1)).slice(0, 20),
         unfinishedSessions: unfinished,
         overdueHomework: halaqaRows.filter((row) => row.overdueHomework).map((row) => ({ halaqa: { _id: row._id, name: row.name }, count: row.overdueHomework })),
+        frequentAbsences: absentees,
+        incompleteAttendance,
+        recentInternalNotes: notes.map((note) => ({
+          sessionId: note.report, student: note.student?.fullName ?? null, note: note.teacherNotes, at: note.updatedAt,
+          day: recentSessions.find((item) => String(item._id) === String(note.report))?.day ?? null,
+        })),
       },
+      teachers,
+      definitions: { frequentAbsence: `غاب بدون عذر ${FREQUENT_ABSENCE_MIN} مرات أو أكثر خلال آخر 30 يومًا` },
     },
   });
 });
@@ -318,4 +376,8 @@ exports.halaqaAnalytics = catchAsync(async (req, res) => {
 });
 
 module.exports.studentRecords = studentRecords;
+module.exports.sessionsInPeriod = sessionsInPeriod;
+module.exports.missingDays = missingDays;
+module.exports.frequentAbsentees = frequentAbsentees;
+module.exports.FREQUENT_ABSENCE_MIN = FREQUENT_ABSENCE_MIN;
 module.exports.staffRecord = staffRecord;

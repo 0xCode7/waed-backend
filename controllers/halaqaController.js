@@ -8,6 +8,16 @@ const { escapeRegex } = require("../utils/accounts");
 const { assertObjectId } = require("../utils/validation");
 const { halaqaFilterFor } = require("../utils/scope");
 const { effectiveDays, normalizeDays } = require("../utils/schedule");
+const audit = require("../utils/audit");
+
+const HALAQA_AUDIT_FIELDS = ["name", "teacher", "supervisor", "active", "days", "startTime", "location"];
+function halaqaAction(changes) {
+  const fields = changes.map((item) => item.field);
+  if (fields.includes("teacher")) return "halaqa.teacher_change";
+  if (fields.includes("supervisor")) return "halaqa.supervisor_change";
+  if (fields.includes("active")) return "halaqa.status";
+  return "halaqa.update";
+}
 
 const HALAQA_FIELDS = ["name", "teacher", "supervisor", "schedule", "days", "startTime", "location", "active"];
 
@@ -43,7 +53,7 @@ const normalizeSchedule = (updates) => {
 };
 
 // رقم هاتف المعلم يظهر للإدارة فقط
-const teacherFields = (user) => (user.role === "admin" ? "name phone" : "name");
+const teacherFields = (user) => (user.role === "admin" ? "name phone active" : "name");
 const withComputed = (halaqa) => ({ ...halaqa, effectiveDays: effectiveDays(halaqa) });
 
 // عدد الطلاب النشطين وآخر تقرير لكل حلقة
@@ -74,6 +84,9 @@ exports.getHalaqas = catchAsync(async (req, res) => {
   if (typeof req.query.teacher === "string" && req.query.teacher && req.user.role === "admin") {
     filter.teacher = assertObjectId(req.query.teacher, "حساب المعلم غير صحيح");
   }
+  if (typeof req.query.supervisor === "string" && req.query.supervisor && req.user.role === "admin") {
+    filter.supervisor = req.query.supervisor === "none" ? null : assertObjectId(req.query.supervisor, "حساب المشرف غير صحيح");
+  }
 
   const halaqas = await Halaqa.find(filter).populate("teacher", teacherFields(req.user)).populate("supervisor", "name").sort("name");
   const statsFor = await halaqaStats(halaqas.map((item) => item._id));
@@ -98,6 +111,12 @@ exports.createHalaqa = catchAsync(async (req, res) => {
   const values = normalizeSchedule(pick(req.body, HALAQA_FIELDS));
   if (values.supervisor !== undefined) values.supervisor = await ensureSupervisor(values.supervisor);
   const halaqa = await Halaqa.create(values);
+  await audit.record(req.user, {
+    action: "halaqa.create",
+    entity: { type: "halaqa", id: halaqa._id, label: halaqa.name },
+    summary: `إنشاء الحلقة ${halaqa.name}`,
+    meta: { teacher: halaqa.teacher, supervisor: halaqa.supervisor },
+  });
   await halaqa.populate([{ path: "teacher", select: "name phone" }, { path: "supervisor", select: "name" }]);
   res.status(201).json({ success: true, data: withComputed(halaqa.toObject()) });
 });
@@ -108,10 +127,22 @@ exports.updateHalaqa = catchAsync(async (req, res) => {
   if (updates.supervisor !== undefined) updates.supervisor = await ensureSupervisor(updates.supervisor);
   const unset = {};
   if ("startTime" in updates && updates.startTime === undefined) { delete updates.startTime; unset.startTime = 1; }
-  const halaqa = await Halaqa.findByIdAndUpdate(assertObjectId(req.params.id), { ...updates, ...(Object.keys(unset).length ? { $unset: unset } : {}) }, {
+  const before = await Halaqa.findById(assertObjectId(req.params.id)).lean();
+  if (!before) throw new AppError("الحلقة غير موجودة", 404);
+  const halaqa = await Halaqa.findByIdAndUpdate(before._id, { ...updates, ...(Object.keys(unset).length ? { $unset: unset } : {}) }, {
     returnDocument: "after",
     runValidators: true,
   }).populate("teacher", "name phone").populate("supervisor", "name");
   if (!halaqa) throw new AppError("الحلقة غير موجودة", 404);
+  const after = { ...before, ...updates, ...(unset.startTime ? { startTime: null } : {}) };
+  const changes = audit.diff(before, after, HALAQA_AUDIT_FIELDS);
+  if (changes.length) {
+    await audit.record(req.user, {
+      action: halaqaAction(changes),
+      entity: { type: "halaqa", id: halaqa._id, label: halaqa.name },
+      summary: `تعديل الحلقة ${halaqa.name}`,
+      changes,
+    });
+  }
   res.json({ success: true, data: withComputed(halaqa.toObject()) });
 });

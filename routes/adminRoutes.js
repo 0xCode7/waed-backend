@@ -10,5 +10,7 @@ router.use(auth.protect, auth.allowTo("admin"));
 router.get("/overview", admin.getOverview);
 router.get("/subscriptions", subscriptions.getSubscriptions);
 router.get("/system", system.getSystemStatus);
+router.get("/reports", admin.getAdminReport);
+router.get("/audit", admin.getAuditLog);
 
 module.exports = router;

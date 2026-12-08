@@ -6,7 +6,8 @@ const FollowUp = require("../models/studentFollowUpModel");
 const Subscription = require("../models/subscriptionModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
-const { generateTemporaryPassword, escapeRegex } = require("../utils/accounts");
+const { generateTemporaryPassword, escapeRegex, convertDigits } = require("../utils/accounts");
+const audit = require("../utils/audit");
 const { parsePhone, assertObjectId } = require("../utils/validation");
 const { computeStatus } = require("../utils/subscriptionStatus");
 const { toParentFollowUp } = require("../utils/parentView");
@@ -89,13 +90,32 @@ const resolveParent = async (body) => {
   return { parent, credentials: { name: parent.name, phone: parent.phone, temporaryPassword } };
 };
 
-// GET /api/students?keyword=&active=true|false&halaqa=<id>|none
+// GET /api/students?keyword=&active=&halaqa=<id>|none&teacher=&level=&page=&limit=&idsOnly=
+// الإدارة: بحث بالاسم أو برقم هاتف ولي الأمر، تصفية، وتقسيم لصفحات عند إرسال page.
 exports.getStudents = catchAsync(async (req, res) => {
   const filter = await studentQueryFor(req.user);
-  if (typeof req.query.keyword === "string" && req.query.keyword.trim()) filter.fullName = { $regex: escapeRegex(req.query.keyword.trim()), $options: "i" };
+  const isAdmin = req.user.role === "admin";
+  const keyword = typeof req.query.keyword === "string" ? req.query.keyword.trim() : "";
+  if (keyword) {
+    const byName = { fullName: { $regex: escapeRegex(keyword), $options: "i" } };
+    const digits = convertDigits(keyword).replace(/\D/g, "");
+    if (isAdmin && digits.length >= 4) {
+      const parents = await User.find({ role: "parent", phone: { $regex: escapeRegex(digits) } }).select("_id").limit(200).lean();
+      filter.$or = [byName, { parent: { $in: parents.map((item) => item._id) } }];
+    } else {
+      Object.assign(filter, byName);
+    }
+  }
   if (req.query.active === "true" || req.query.active === "false") filter.active = req.query.active === "true";
-  if (typeof req.query.halaqa === "string" && req.query.halaqa && req.user.role === "admin") {
+  if (typeof req.query.halaqa === "string" && req.query.halaqa && isAdmin) {
     filter.halaqa = req.query.halaqa === "none" ? null : assertObjectId(req.query.halaqa, "الحلقة غير صحيحة");
+  }
+  if (typeof req.query.teacher === "string" && req.query.teacher && isAdmin && !filter.halaqa) {
+    const halaqas = await Halaqa.find({ teacher: assertObjectId(req.query.teacher, "المعلم غير صحيح") }).select("_id").lean();
+    filter.halaqa = { $in: halaqas.map((item) => item._id) };
+  }
+  if (typeof req.query.level === "string" && req.query.level && isAdmin) {
+    filter.level = req.query.level === "none" ? { $in: [null, ""] } : req.query.level;
   }
   // المعلم/المشرف: تصفية بحلقة من حلقاته فقط
   if (typeof req.query.halaqa === "string" && req.query.halaqa && isStaffEducator(req.user)) {
@@ -103,20 +123,40 @@ exports.getStudents = catchAsync(async (req, res) => {
     filter.halaqa = { $in: filter.halaqa.$in.filter((id) => String(id) === halaqaId) };
   }
 
-  const students = await populateStudent(Student.find(filter), req.user).sort("fullName");
+  // "تحديد كل نتائج البحث" للعمليات الجماعية (حد أقصى 1000)
+  if (isAdmin && req.query.idsOnly === "true") {
+    const ids = await Student.find(filter).select("_id").sort("fullName").limit(1000).lean();
+    return res.json({ success: true, results: ids.length, data: ids.map((item) => item._id) });
+  }
+
+  const paginated = isAdmin && req.query.page !== undefined;
+  const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 25, 1), 100);
+  const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+  let query = populateStudent(Student.find(filter), req.user).sort("fullName");
+  if (paginated) query = query.skip((page - 1) * limit).limit(limit);
+  const [students, total, levels] = await Promise.all([
+    query,
+    paginated ? Student.countDocuments(filter) : null,
+    paginated ? Student.distinct("level", { level: { $nin: [null, ""] } }) : null,
+  ]);
 
   let data = students.map((student) => student.toObject());
   if (isStaffEducator(req.user)) {
     const last = await lastFollowUps(students.map((item) => item._id));
     data = data.map((student) => ({ ...student, lastFollowUp: last.get(String(student._id)) || null }));
   }
-  if (req.user.role === "admin") {
+  if (isAdmin) {
     const subscriptions = await Subscription.find({ student: { $in: students.map((item) => item._id) } });
     const statusByStudent = new Map(subscriptions.map((item) => [String(item.student), computeStatus(item)]));
     data = data.map((student) => ({ ...student, subscriptionStatus: statusByStudent.get(String(student._id)) || null }));
   }
 
-  res.json({ success: true, results: data.length, data });
+  res.json({
+    success: true,
+    results: data.length,
+    ...(paginated ? { total, page, pages: Math.ceil(total / limit), limit, levels: levels.sort() } : {}),
+    data,
+  });
 });
 
 exports.getStudent = catchAsync(async (req, res) => {
@@ -134,6 +174,12 @@ exports.createStudent = catchAsync(async (req, res) => {
   const { parent, credentials } = await resolveParent(req.body);
   student.parent = parent._id;
   await student.save();
+  await audit.record(req.user, {
+    action: "student.create",
+    entity: { type: "student", id: student._id, label: student.fullName },
+    summary: `إضافة الطالب ${student.fullName}${credentials ? " وإنشاء حساب ولي أمر جديد" : ""}`,
+    meta: { halaqa: student.halaqa, parent: parent._id, parentCreated: Boolean(credentials) },
+  });
   res.status(201).json({
     success: true,
     data: await populateStudent(Student.findById(student._id)),
@@ -141,20 +187,46 @@ exports.createStudent = catchAsync(async (req, res) => {
   });
 });
 
+// أهم تغيير في التعديل يحدد نوع العملية في السجل
+const STUDENT_AUDIT_FIELDS = ["fullName", "age", "gender", "halaqa", "parent", "active", "level", "memorizedJuz"];
+function studentAction(changes) {
+  const fields = changes.map((item) => item.field);
+  if (fields.includes("parent")) return "student.parent_change";
+  if (fields.includes("halaqa")) return "student.transfer";
+  if (fields.includes("active")) return "student.status";
+  return "student.update";
+}
+
 exports.updateStudent = catchAsync(async (req, res) => {
-  assertObjectId(req.params.id);
+  const id = assertObjectId(req.params.id);
+  const before = await Student.findById(id).lean();
+  if (!before) throw new AppError("الطالب غير موجود", 404);
   const updates = pick(req.body, STUDENT_FIELDS);
   if (updates.halaqa) await ensureHalaqa(updates.halaqa);
   if (updates.halaqa === "") updates.halaqa = null;
+  let parentCredentials = null;
   if (req.body.parent || req.body.parentPhone) {
-    updates.parent = (await resolveParent(req.body)).parent._id;
+    const resolved = await resolveParent(req.body);
+    updates.parent = resolved.parent._id;
+    parentCredentials = resolved.credentials;
   }
-  const student = await populateStudent(Student.findByIdAndUpdate(req.params.id, updates, {
+  const student = await populateStudent(Student.findByIdAndUpdate(id, updates, {
     returnDocument: "after",
     runValidators: true,
   }));
   if (!student) throw new AppError("الطالب غير موجود", 404);
-  res.json({ success: true, data: student });
+  const changes = audit.diff(before, { ...before, ...updates }, STUDENT_AUDIT_FIELDS);
+  if (changes.length) {
+    await audit.record(req.user, {
+      action: studentAction(changes),
+      entity: { type: "student", id: student._id, label: student.fullName },
+      summary: `تعديل بيانات الطالب ${student.fullName}`,
+      changes,
+      meta: parentCredentials ? { parentCreated: true } : undefined,
+    });
+  }
+  // لو اتعمل حساب ولي أمر جديد ترجع بيانات دخوله مرة واحدة (زي الإضافة)
+  res.json({ success: true, data: student, parentCredentials });
 });
 
 // PATCH /api/students/:id/progress  (إدارة أو معلم الحلقة) — إجمالي المحفوظ والمستوى

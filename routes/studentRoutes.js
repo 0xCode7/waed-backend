@@ -3,12 +3,14 @@ const auth = require("../controllers/authController");
 const students = require("../controllers/studentController");
 const subscriptions = require("../controllers/subscriptionController");
 const education = require("../controllers/educationController");
+const bulk = require("../controllers/bulkController");
 const router = express.Router();
 
 router.use(auth.protect);
 router.route("/")
   .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getStudents)
   .post(auth.allowTo("admin"), students.createStudent);
+router.post("/bulk", auth.allowTo("admin"), bulk.bulkStudents);
 router.get("/:id/follow-ups", auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getStudentFollowUps);
 router.get("/:id/education", auth.allowTo("admin", "teacher", "supervisor"), education.getStudentEducation);
 router.patch("/:id/progress", auth.allowTo("admin", "teacher"), students.updateProgress);
