@@ -33,14 +33,14 @@ const portionAyahs = (portion) => (portion?.surah && portion.fromAyah && portion
   ? portion.toAyah - portion.fromAyah + 1
   : 0);
 
-// "الملك 1-10" — لعرض المقطع كنص
+// "الملك من 1 إلى 10" — صيغة لفظية لأن "1-10" تظهر معكوسة بصريًا في اتجاه RTL
 function formatPortion(portion) {
   if (!portion?.surah) return null;
   const name = surahName(portion.surah);
   if (!portion.fromAyah) return name;
   return portion.fromAyah === portion.toAyah
-    ? `${name} ${portion.fromAyah}`
-    : `${name} ${portion.fromAyah}-${portion.toAyah}`;
+    ? `${name} آية ${portion.fromAyah}`
+    : `${name} من ${portion.fromAyah} إلى ${portion.toAyah}`;
 }
 
 module.exports = { SURAHS, surahName, ayahCount, portionAyahs, formatPortion };

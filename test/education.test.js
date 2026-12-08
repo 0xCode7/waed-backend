@@ -11,8 +11,8 @@ test("Quran data: 114 surahs, 6236 ayahs", () => {
   assert.equal(SURAHS.reduce((sum, [, count]) => sum + count, 0), 6236);
   assert.equal(ayahCount(2), 286);
   assert.equal(ayahCount(115), 0);
-  assert.equal(formatPortion({ surah: 67, fromAyah: 1, toAyah: 10 }), "الملك 1-10");
-  assert.equal(formatPortion({ surah: 112, fromAyah: 3, toAyah: 3 }), "الإخلاص 3");
+  assert.equal(formatPortion({ surah: 67, fromAyah: 1, toAyah: 10 }), "الملك من 1 إلى 10");
+  assert.equal(formatPortion({ surah: 112, fromAyah: 3, toAyah: 3 }), "الإخلاص آية 3");
   assert.equal(portionAyahs({ surah: 67, fromAyah: 11, toAyah: 20 }), 10);
 });
 
