@@ -4,7 +4,7 @@ const mongoose = require("mongoose");
 const NOTIFICATION_TYPES = [
   "followup", "absence", "homework", "homework_due",
   "request_new", "request_reply", "request_parent_reply", "request_status",
-  "announcement", "account",
+  "announcement", "account", "program",
 ];
 
 const notificationSchema = new mongoose.Schema({

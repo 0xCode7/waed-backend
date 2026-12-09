@@ -10,6 +10,7 @@ const { computeStatus, computeDueAmount } = require("../utils/subscriptionStatus
 const AuditLog = require("../models/auditLogModel");
 const ParentRequest = require("../models/requestModel");
 const AppError = require("../utils/appError");
+const { studentsInPrograms } = require("../utils/enrollment");
 const { assertObjectId } = require("../utils/validation");
 const { today, addDays, weekdayOf, parsePeriod, assertDay } = require("../utils/dates");
 const { effectiveDays } = require("../utils/schedule");
@@ -118,7 +119,7 @@ async function operationsOverview(halaqas, countMap) {
   const [recent, monthSessions, unassigned, inactiveTeacherHalaqas, supervisorsCount, noSupervisor, idleTeachers, pendingParents] = await Promise.all([
     education.sessionsInPeriod({ halaqa: { $in: ids } }, addDays(todayDay, -7), todayDay),
     education.sessionsInPeriod({ halaqa: { $in: ids } }, addDays(todayDay, -29), todayDay),
-    Student.countDocuments({ active: true, halaqa: null }),
+    studentsInPrograms().then((ids) => Student.countDocuments({ active: true, halaqa: null, _id: { $nin: ids } })),
     Halaqa.find({ active: true }).populate({ path: "teacher", select: "name active", match: { active: false } }).select("name teacher").lean()
       .then((list) => list.filter((item) => item.teacher)),
     User.countDocuments({ role: "supervisor", active: true }),

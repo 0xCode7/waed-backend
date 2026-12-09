@@ -13,9 +13,17 @@ const halaqaSchema = new mongoose.Schema({
   startTime: { type: String, trim: true, match: [/^([01]\d|2[0-3]):[0-5]\d$/, "وقت البداية غير صحيح"] },
   location: { type: String, trim: true },
   active: { type: Boolean, default: true },
+  // ===== Phase 04: مجموعة برنامج متخصص (null = حلقة تقليدية) =====
+  // المجموعة حلقة عادية مرتبطة ببرنامج، فتعمل الجلسات والحضور والمتابعة والواجبات كما هي.
+  program: { type: mongoose.Schema.Types.ObjectId, ref: "Program", default: null },
+  deliveryMode: { type: String, enum: ["in_person", "online", "hybrid"], default: "in_person" },
+  // رابط اجتماع خارجي (Zoom/Meet...) — يظهر فقط للمصرح لهم. لا تُحفظ بيانات دخول.
+  meetingLink: { type: String, trim: true, maxlength: 500 },
+  capacity: { type: Number, min: 1, max: 1000 },
 }, { timestamps: true });
 
 halaqaSchema.index({ teacher: 1 });
 halaqaSchema.index({ supervisor: 1 });
+halaqaSchema.index({ program: 1 });
 
 module.exports = mongoose.model("Halaqa", halaqaSchema);

@@ -10,6 +10,7 @@ const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const { assertObjectId } = require("../utils/validation");
 const { halaqaFilterFor, scopedHalaqaIds, canAccessHalaqa } = require("../utils/scope");
+const { enrolledCounts, enrolledStudentIds, hasGroupEnrollment } = require("../utils/enrollment");
 const { effectiveDays } = require("../utils/schedule");
 const {
   today, addDays, dateFromDay, weekdayOf, parsePeriod, dayOf,
@@ -76,7 +77,8 @@ async function studentInScope(user, id) {
   if (!student) throw new AppError("الطالب غير موجود أو ليس ضمن صلاحياتك", 404);
   if (user.role === "admin") return student;
   const ids = await scopedHalaqaIds(user);
-  if (!student.halaqa || !ids.some((item) => String(item) === String(student.halaqa._id))) {
+  const inHalaqa = student.halaqa && ids.some((item) => String(item) === String(student.halaqa._id));
+  if (!inHalaqa && !(await hasGroupEnrollment(student._id, ids))) {
     throw new AppError("الطالب غير موجود أو ليس ضمن صلاحياتك", 404);
   }
   return student;
@@ -90,7 +92,7 @@ exports.getOverview = catchAsync(async (req, res) => {
   const todayDay = today();
   const since = addDays(todayDay, -MISSING_LOOKBACK_DAYS);
 
-  const [studentCounts, recentSessions, overdue] = await Promise.all([
+  const [studentCounts, recentSessions, overdue, enrolledFor] = await Promise.all([
     Student.aggregate([
       { $match: { halaqa: { $in: ids }, active: true } },
       { $group: { _id: "$halaqa", count: { $sum: 1 } } },
@@ -100,8 +102,10 @@ exports.getOverview = catchAsync(async (req, res) => {
       { $match: { halaqa: { $in: ids }, status: "pending", dueDay: { $lt: todayDay } } },
       { $group: { _id: "$halaqa", count: { $sum: 1 } } },
     ]),
+    enrolledCounts(ids),
   ]);
-  const countMap = new Map(studentCounts.map((item) => [String(item._id), item.count]));
+  const countMap = new Map(studentCounts.map((item) => [String(item._id), item.count + enrolledFor(item._id)]));
+  ids.forEach((id) => { if (!countMap.has(String(id)) && enrolledFor(id)) countMap.set(String(id), enrolledFor(id)); });
   const overdueMap = new Map(overdue.map((item) => [String(item._id), item.count]));
   const todaySessions = recentSessions.filter((item) => item.day === todayDay);
   const countsFor = await sessionCounts(todaySessions.map((item) => item._id));
@@ -332,7 +336,8 @@ exports.halaqaAnalytics = catchAsync(async (req, res) => {
   const [records, homework, currentStudents] = await Promise.all([
     FollowUp.find({ report: { $in: sessionIds } }).lean(),
     Homework.find({ halaqa: halaqa._id, dueDay: { $gte: period.from, $lte: period.to } }).lean(),
-    Student.find({ halaqa: halaqa._id, active: true }).select("fullName level").sort("fullName").lean(),
+    enrolledStudentIds([halaqa._id]).then((enrolled) => Student.find({ $or: [{ halaqa: halaqa._id }, { _id: { $in: enrolled } }], active: true })
+      .select("fullName level").sort("fullName").lean()),
   ]);
 
   // الطلاب: الحاليون + من لهم سجلات في الفترة (حتى لو انتقلوا)

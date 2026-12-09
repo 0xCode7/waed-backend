@@ -13,6 +13,7 @@ const { parsePhone, assertObjectId } = require("../utils/validation");
 const { computeStatus } = require("../utils/subscriptionStatus");
 const { toParentFollowUp } = require("../utils/parentView");
 const { scopedHalaqaIds } = require("../utils/scope");
+const { enrolledStudentIds } = require("../utils/enrollment");
 const { studentRecords, staffRecord } = require("./educationController");
 
 const STUDENT_FIELDS = ["fullName", "age", "gender", "halaqa", "active", "memorizedJuz", "level"];
@@ -27,7 +28,11 @@ const studentQueryFor = async (user) => {
   // ولي الأمر يرى أبناءه النشطين فقط (نفس منطق لوحة ولي الأمر)
   if (user.role === "parent") return { parent: user._id, active: true };
   // المعلم والمشرف: طلاب الحلقات المسندة لهم حاليًا
-  if (user.role === "teacher" || user.role === "supervisor") return { halaqa: { $in: await scopedHalaqaIds(user) } };
+  if (user.role === "teacher" || user.role === "supervisor") {
+    const ids = await scopedHalaqaIds(user);
+    // + الطلاب الملتحقون بمجموعات برامج ضمن نطاقه
+    return { $or: [{ halaqa: { $in: ids } }, { _id: { $in: await enrolledStudentIds(ids) } }] };
+  }
   return {};
 };
 
@@ -63,6 +68,7 @@ const ensureHalaqa = async (halaqaId) => {
   if (!halaqaId) return null;
   const halaqa = await Halaqa.findById(assertObjectId(halaqaId, "الحلقة غير صحيحة"));
   if (!halaqa) throw new AppError("الحلقة غير موجودة", 400);
+  if (halaqa.program) throw new AppError("هذه مجموعة برنامج — يُلحق الطلاب بها من صفحة البرنامج", 400);
   return halaqa;
 };
 
@@ -121,7 +127,8 @@ exports.getStudents = catchAsync(async (req, res) => {
   // المعلم/المشرف: تصفية بحلقة من حلقاته فقط
   if (typeof req.query.halaqa === "string" && req.query.halaqa && isStaffEducator(req.user)) {
     const halaqaId = assertObjectId(req.query.halaqa, "الحلقة غير صحيحة");
-    filter.halaqa = { $in: filter.halaqa.$in.filter((id) => String(id) === halaqaId) };
+    const ids = (await scopedHalaqaIds(req.user)).filter((id) => String(id) === halaqaId);
+    filter.$or = [{ halaqa: { $in: ids } }, { _id: { $in: await enrolledStudentIds(ids) } }];
   }
 
   // "تحديد كل نتائج البحث" للعمليات الجماعية (حد أقصى 1000)

@@ -70,10 +70,9 @@ jobs:
             npm ci --omit=dev
             pm2 restart waed-api --update-env
             pm2 save
-            # تحقق بسيط أن الـAPI رجع يرد بعد إعادة التشغيل
-            for i in 1 2 3 4 5 6 7 8 9 10; do
-              curl -fsS https://api.waed.site/api/health > /dev/null && exit 0
-              sleep 2
-            done
+            # تحقق أن الـAPI رجع يرد بعد إعادة التشغيل (يتصل بقاعدة البيانات قبل الاستماع فيحتاج ثواني).
+            # الحلقة في سطر واحد عمدًا: script_stop يضيف فحص خروج بعد كل سطر، فحلقة متعددة الأسطر
+            # كانت تتوقف عند أول محاولة فاشلة بدل إعادة المحاولة.
+            for i in $(seq 1 15); do curl -fsS --max-time 5 https://api.waed.site/api/health > /dev/null && exit 0; sleep 2; done
             echo "Health check failed after deploy" >&2
             exit 1
