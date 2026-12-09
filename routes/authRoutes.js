@@ -9,6 +9,7 @@ router.post("/login", authController.login);
 router.post("/refresh-token", limitRefresh, authController.refreshToken);
 // المسارات دي متاحة حتى لو كلمة المرور المؤقتة لسه ما اتغيرتش
 router.get("/me", protectAllowingPasswordChange, authController.me);
+router.patch("/me", authController.protect, authController.updateMe);
 router.patch("/change-password", protectAllowingPasswordChange, authController.changePassword);
 router.post("/logout", protectAllowingPasswordChange, authController.logout);
 

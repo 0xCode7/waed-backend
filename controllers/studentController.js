@@ -8,6 +8,7 @@ const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const { generateTemporaryPassword, escapeRegex, convertDigits } = require("../utils/accounts");
 const audit = require("../utils/audit");
+const { notify } = require("../utils/notify");
 const { parsePhone, assertObjectId } = require("../utils/validation");
 const { computeStatus } = require("../utils/subscriptionStatus");
 const { toParentFollowUp } = require("../utils/parentView");
@@ -180,12 +181,21 @@ exports.createStudent = catchAsync(async (req, res) => {
     summary: `إضافة الطالب ${student.fullName}${credentials ? " وإنشاء حساب ولي أمر جديد" : ""}`,
     meta: { halaqa: student.halaqa, parent: parent._id, parentCreated: Boolean(credentials) },
   });
+  await notifyChildLinked(student, parent._id);
   res.status(201).json({
     success: true,
     data: await populateStudent(Student.findById(student._id)),
     parentCredentials: credentials,
   });
 });
+
+// إشعار ولي الأمر بربط ابن جديد بحسابه (تنبيه متعلق بالحساب)
+const notifyChildLinked = (student, parentId) => notify([{
+  user: parentId, type: "account", key: `child_linked:${student._id}:${parentId}`,
+  title: `تم ربط ${student.fullName} بحسابك`,
+  body: "يمكنك الآن متابعة حضوره وحفظه وواجباته من المنصة. إذا كان هذا غير صحيح، تواصل مع إدارة المركز.",
+  link: `/dashboard/children/${student._id}`,
+}]);
 
 // أهم تغيير في التعديل يحدد نوع العملية في السجل
 const STUDENT_AUDIT_FIELDS = ["fullName", "age", "gender", "halaqa", "parent", "active", "level", "memorizedJuz"];
@@ -224,6 +234,7 @@ exports.updateStudent = catchAsync(async (req, res) => {
       changes,
       meta: parentCredentials ? { parentCreated: true } : undefined,
     });
+    if (changes.some((item) => item.field === "parent")) await notifyChildLinked(student, updates.parent);
   }
   // لو اتعمل حساب ولي أمر جديد ترجع بيانات دخوله مرة واحدة (زي الإضافة)
   res.json({ success: true, data: student, parentCredentials });

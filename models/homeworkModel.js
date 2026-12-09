@@ -21,6 +21,9 @@ const homeworkSchema = new mongoose.Schema({
   checkedSession: { type: mongoose.Schema.Types.ObjectId, ref: "HalaqaReport" },
   // ملاحظة داخلية على الواجب — لا تظهر لولي الأمر
   teacherNote: { type: String, trim: true, maxlength: 500 },
+  // إبلاغ الطالب/ولي الأمر بأنه أنهى الواجب (لا يغيّر status الذي يسجله المعلم)
+  selfDoneAt: { type: Date, default: null },
+  selfDoneBy: { type: String, enum: ["student", "parent", null], default: null },
 }, { timestamps: true });
 
 // واجب واحد من كل نوع للطالب في كل جلسة (الحفظ مرة والمراجعة مرة)

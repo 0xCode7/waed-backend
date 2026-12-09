@@ -13,6 +13,7 @@ const { assertObjectId } = require("../utils/validation");
 const { canAccessHalaqa, halaqaFieldScope } = require("../utils/scope");
 const { effectiveDays } = require("../utils/schedule");
 const { ayahCount } = require("../utils/quran");
+const { notifySessionCompleted } = require("../utils/notify");
 const {
   today, assertDay, dateFromDay, addDays, daysBetween, weekdayOf, dayOf,
 } = require("../utils/dates");
@@ -455,9 +456,11 @@ exports.updateSession = catchAsync(async (req, res) => {
   const notes = parseNote(req.body.generalNotes, 1000, "ملاحظة الجلسة");
   if (topic !== undefined) session.generalTopic = topic || undefined;
   if (notes !== undefined) session.generalNotes = notes || undefined;
+  let justCompleted = false;
   if (req.body.status !== undefined) {
     if (!["open", "completed"].includes(req.body.status)) throw new AppError("حالة الجلسة غير صحيحة", 400);
     if (req.body.status === "completed" && session.status !== "completed") {
+      justCompleted = true;
       session.status = "completed";
       session.completedAt = new Date();
       session.completedBy = req.user._id;
@@ -469,6 +472,8 @@ exports.updateSession = catchAsync(async (req, res) => {
   }
   if (!session.day) session.day = sessionDay(session);
   await session.save();
+  // الإشعارات بعد نجاح الإنهاء فقط (مفاتيح ثابتة تمنع التكرار لو أُعيد فتح الجلسة وإنهاؤها)
+  if (justCompleted) await notifySessionCompleted(session);
   const counts = (await sessionCounts([session._id]))(session._id);
   res.json({ success: true, message: session.status === "completed" ? "تم إنهاء الجلسة" : "تم الحفظ", data: serializeSession(session, halaqa, { counts }) });
 });

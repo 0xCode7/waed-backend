@@ -60,6 +60,9 @@ function toParentHomework(item) {
     dueDay: item.dueDay,
     status: item.status,
     checkedAt: item.checkedAt || null,
+    // إبلاغ الطالب/ولي الأمر بالإنجاز (منفصل عن متابعة المعلم)
+    selfDoneAt: item.selfDoneAt || null,
+    selfDoneBy: item.selfDoneBy || null,
   };
 }
 

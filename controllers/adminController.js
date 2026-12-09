@@ -8,6 +8,7 @@ const catchAsync = require("../utils/catchAsync");
 const { summarizeAttendance } = require("../utils/progress");
 const { computeStatus, computeDueAmount } = require("../utils/subscriptionStatus");
 const AuditLog = require("../models/auditLogModel");
+const ParentRequest = require("../models/requestModel");
 const AppError = require("../utils/appError");
 const { assertObjectId } = require("../utils/validation");
 const { today, addDays, weekdayOf, parsePeriod, assertDay } = require("../utils/dates");
@@ -136,8 +137,16 @@ async function operationsOverview(halaqas, countMap) {
   }, 0);
   const absentees = await education.frequentAbsentees(monthSessions.map((item) => item._id));
 
+  const { OVERDUE_HOURS, overdueCutoff, WAITING_STATUSES } = require("./requestController").helpers;
+  const [newRequests, overdueRequests] = await Promise.all([
+    ParentRequest.countDocuments({ status: "new" }),
+    ParentRequest.countDocuments({ status: { $in: WAITING_STATUSES }, waitingSince: { $lte: overdueCutoff() } }),
+  ]);
+
   const attention = [];
   const add = (key, count, title, text, path, tone = "warning") => { if (count) attention.push({ key, count, title, text, path, tone }); };
+  add("overdueRequests", overdueRequests, "طلبات أولياء أمور متأخرة", `${overdueRequests} طلب ينتظر ردًا منذ أكثر من ${OVERDUE_HOURS} ساعة`, "/dashboard/requests?view=overdue", "danger");
+  add("newRequests", newRequests, "طلبات جديدة من أولياء الأمور", `${newRequests} طلب لم تبدأ مراجعته`, "/dashboard/requests?view=new", "warning");
   add("unassigned", unassigned, "طلاب غير موزعين", `${unassigned} طالب نشط بدون حلقة`, "/dashboard/admin/students?halaqa=none", "warning");
   add("unfinished", unfinished.length, "جلسات لم تُستكمل", `${unfinished.length} جلسة مفتوحة من أيام سابقة`, `/dashboard/sessions/${unfinished[0]?._id}`, "warning");
   add("missing", missing, "جلسات لم تُسجّل", `${missing} يوم مجدول بدون جلسة خلال آخر 7 أيام`, "/dashboard/reports?kind=admin", "warning");

@@ -8,6 +8,8 @@ const { generateToken, generateRefreshToken } = require("../utils/generateToken"
 const { publicUser, normalizePhone } = require("../utils/accounts");
 const { LIMITS, isString, assertPassword } = require("../utils/validation");
 const limiter = require("../utils/rateLimiter");
+const { notify } = require("../utils/notify");
+const audit = require("../utils/audit");
 
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
 
@@ -98,6 +100,24 @@ exports.allowTo = (...roles) => (req, res, next) => {
 
 exports.me = (req, res) => res.json({ success: true, data: publicUser(req.user) });
 
+// PATCH /api/auth/me { name } — تعديل الاسم فقط. رقم الهاتف (وسيلة الدخول) والدور والعلاقات الأسرية
+// تُعدل من الإدارة فقط. حساب الطالب لا يعدّل اسمه (تديره الإدارة).
+exports.updateMe = catchAsync(async (req, res) => {
+  if (req.user.role === "student") throw new AppError("بيانات حساب الطالب تعدلها إدارة المركز", 403);
+  const name = typeof req.body?.name === "string" ? req.body.name.trim().replace(/\s+/g, " ") : "";
+  if (name.length < 3 || name.length > 60) throw new AppError("الاسم يجب أن يكون بين 3 و60 حرفًا", 400);
+  if (name !== req.user.name) {
+    const before = req.user.name;
+    req.user.name = name;
+    await req.user.save({ validateBeforeSave: false });
+    await audit.record(req.user, {
+      action: "user.self_update", entity: { type: "user", id: req.user._id, label: name },
+      summary: "تعديل الاسم من صفحة الحساب", changes: [{ field: "name", from: before, to: name }],
+    });
+  }
+  res.json({ success: true, message: "تم حفظ البيانات", data: publicUser(req.user) });
+});
+
 exports.refreshToken = catchAsync(async (req, res) => {
   const { refreshToken } = req.body || {};
   if (!isString(refreshToken, LIMITS.token)) throw new AppError(SESSION_EXPIRED, 401);
@@ -153,6 +173,12 @@ exports.changePassword = catchAsync(async (req, res) => {
   user.tokenVersion = (user.tokenVersion || 0) + 1;
   user.refreshToken = undefined;
   await user.save();
+  await notify([{
+    user: user._id, type: "account", key: `account_password:${user._id}:${user.tokenVersion}`,
+    title: "تم تغيير كلمة المرور",
+    body: "تم تغيير كلمة مرور حسابك. إذا لم تكن أنت من قام بذلك، تواصل مع إدارة المركز فورًا.",
+    link: "/dashboard/account",
+  }]);
 
   res.json({
     success: true,

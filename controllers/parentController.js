@@ -8,7 +8,10 @@ const { summarizeAttendance, summarizeProgress } = require("../utils/progress");
 const { summarizeSubscription } = require("../utils/subscriptionStatus");
 const { toParentFollowUp, toParentSubscription, toParentHomework } = require("../utils/parentView");
 const { summarizeRecords, sessionDay } = require("../utils/education");
-const { today } = require("../utils/dates");
+const { today, addDays } = require("../utils/dates");
+const ParentRequest = require("../models/requestModel");
+const Notification = require("../models/notificationModel");
+const { parentView: requestView, OPEN_STATUSES } = require("../controllers/requestController").helpers;
 
 // ولي الأمر يرى فقط الجلسات التي أنهاها المعلم (الجارية لا تظهر). الجلسات القديمة بدون status تُعامل كمكتملة.
 const isPublished = (session) => session && session.status !== "open";
@@ -76,12 +79,25 @@ exports.getDashboard = catchAsync(async (req, res) => {
   const subscriptionByStudent = new Map(subscriptions.map((item) => [String(item.student), item]));
 
   const now = new Date();
+  const todayDay = today();
   const children = students.map((student) => {
     const key = String(student._id);
     const records = (followUpsByStudent.get(key) || [])
       .sort((a, b) => new Date(b.report.date) - new Date(a.report.date));
     const childHomework = homeworkByStudent.get(key) || [];
     const month = summarizeRecords(records.filter((item) => sessionDay(item.report) >= monthStart));
+    const pending = childHomework.filter((item) => item.status === "pending" && !item.selfDoneAt);
+    const firstName = student.fullName.split(" ")[0];
+    // تنبيهات من بيانات مسجلة فعلًا فقط
+    const alerts = [];
+    const last = records[0];
+    if (last?.attendance === "absent" && sessionDay(last.report) >= addDays(todayDay, -14)) {
+      alerts.push({ key: "absence", tone: "danger", tab: "attendance", text: `غاب ${firstName} عن جلسة ${sessionDay(last.report)} بدون عذر` });
+    }
+    const overdue = pending.filter((item) => item.dueDay < todayDay);
+    if (overdue.length) alerts.push({ key: "overdue", tone: "warning", tab: "homework", text: `${overdue.length === 1 ? "واجب" : `${overdue.length} واجبات`} لم يُتابَع بعد وموعده فات` });
+    const dueSoon = pending.filter((item) => item.dueDay === todayDay || item.dueDay === addDays(todayDay, 1));
+    if (dueSoon.length) alerts.push({ key: "dueSoon", tone: "info", tab: "homework", text: `واجب موعده ${dueSoon[0].dueDay === todayDay ? "اليوم" : "غدًا"}` });
 
     return {
       id: student._id,
@@ -100,6 +116,7 @@ exports.getDashboard = catchAsync(async (req, res) => {
           pending: childHomework.filter((item) => item.status === "pending").sort((a, b) => (a.dueDay < b.dueDay ? -1 : 1)).map(toParentHomework),
           recent: childHomework.filter((item) => item.status !== "pending").slice(0, 5).map(toParentHomework),
         },
+        alerts,
         // ملخص هذا الشهر من الجلسات المكتملة فقط
         month: { from: monthStart, sessions: month.recordedSessions, attendance: month.attendance, memorization: month.memorization, review: month.review },
         // @deprecated توافق مع الواجهة القديمة: لا يوجد مصدر بيانات لهذه الأقسام بعد
@@ -113,9 +130,19 @@ exports.getDashboard = catchAsync(async (req, res) => {
     };
   });
 
+  const [requests, openRequests, awaitingRequests, announcements] = await Promise.all([
+    ParentRequest.find({ parent: req.user._id }).sort({ updatedAt: -1 }).limit(3).select("-history -clientKey").populate("student", "fullName"),
+    ParentRequest.countDocuments({ parent: req.user._id, status: { $in: OPEN_STATUSES } }),
+    ParentRequest.countDocuments({ parent: req.user._id, status: "awaiting_parent" }),
+    Notification.find({ user: req.user._id, type: "announcement" }).sort({ createdAt: -1 }).limit(3).lean(),
+  ]);
+
   res.json({
     success: true,
     data: {
+      // آخر الطلبات ورسائل الإدارة (لولي الأمر نفسه فقط)
+      requests: { recent: requests.map(requestView), open: openRequests, awaiting: awaitingRequests },
+      announcements: announcements.map((item) => ({ id: item._id, title: item.title, body: item.body, createdAt: item.createdAt, read: Boolean(item.readAt) })),
       parent: {
         id: req.user._id,
         name: req.user.name,
