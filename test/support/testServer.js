@@ -66,7 +66,8 @@ async function whenReady() {
 
 async function stop() {
   if (ready) await ready.catch(() => {});
-  if (server) await new Promise((resolve) => server.close(resolve));
+  // اتصالات طويلة (مثل SSE) لا تمنع إيقاف السيرفر
+  if (server) await new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); });
   if (mongoose.connection.readyState === 1) {
     // حذف قاعدة الاختبار المؤقتة التي أنشأها هذا الملف فقط (اسمها مضمون يبدأ بـ waed_test_)
     assertSafeTestDatabase(TEST_URI, mongoose.connection.name);

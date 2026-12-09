@@ -4,6 +4,7 @@ const Student = require("../models/studentModel");
 const HalaqaReport = require("../models/halaqaReportModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
+const { syncHalaqaRoomSafe } = require("./chatController");
 const { escapeRegex } = require("../utils/accounts");
 const { assertObjectId } = require("../utils/validation");
 const { halaqaFilterFor } = require("../utils/scope");
@@ -139,6 +140,8 @@ exports.createHalaqa = catchAsync(async (req, res) => {
     summary: `إنشاء الحلقة ${halaqa.name}`,
     meta: { teacher: halaqa.teacher, supervisor: halaqa.supervisor },
   });
+  // غرفة محادثة الحلقة تُنشأ تلقائيًا (idempotent — لا تتكرر عند إعادة الحفظ)
+  await syncHalaqaRoomSafe(halaqa._id);
   await halaqa.populate([{ path: "teacher", select: "name phone" }, { path: "supervisor", select: "name" }]);
   res.status(201).json({ success: true, data: withComputed(halaqa.toObject()) });
 });
@@ -168,5 +171,6 @@ exports.updateHalaqa = catchAsync(async (req, res) => {
       changes,
     });
   }
+  await syncHalaqaRoomSafe(halaqa._id);
   res.json({ success: true, data: withComputed(halaqa.toObject()) });
 });
