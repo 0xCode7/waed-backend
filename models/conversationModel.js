@@ -9,6 +9,8 @@ const conversationSchema = new mongoose.Schema({
   type: { type: String, enum: CONVERSATION_TYPES, required: true },
   title: { type: String, trim: true, maxlength: 100 },
   halaqa: { type: mongoose.Schema.Types.ObjectId, ref: "Halaqa", default: null },
+  // غرفة مجموعة برنامج متخصص (المجموعة نفسها مستند Halaqa يحمل program)
+  program: { type: mongoose.Schema.Types.ObjectId, ref: "Program", default: null },
   // معرّفا الطرفين مرتبين (للمحادثة الخاصة فقط) — يمنع تكرار نفس المحادثة
   directKey: { type: String, default: null },
   // الغرفة الافتراضية "كل المعلمين"/"كل المشرفين": العضوية تُزامن تلقائيًا

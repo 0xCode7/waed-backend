@@ -16,6 +16,10 @@ const notificationRoutes = require("./routes/notificationRoutes");
 const studentPortalRoutes = require("./routes/studentPortalRoutes");
 const programRoutes = require("./routes/programRoutes");
 const chatRoutes = require("./routes/chatRoutes");
+const exportRoutes = require("./routes/exportRoutes");
+const pushRoutes = require("./routes/pushRoutes");
+const ops = require("./controllers/opsController");
+const authController = require("./controllers/authController");
 const { notFound, globalError } = require("./middlewares/errorMiddleware");
 const { securityHeaders } = require("./middlewares/securityHeaders");
 const { rejectOperatorKeys } = require("./utils/validation");
@@ -41,7 +45,8 @@ app.use(cors({
 app.use(express.json({ limit: "100kb" }));
 app.use(rejectOperatorKeys);
 
-app.get("/api/health", (req, res) => res.json({ success: true, message: "Waed API is running" }));
+// minClient: أقل إصدار واجهة متوافق مع هذا الـAPI (الواجهة الأقدم تطلب من المستخدم التحديث)
+app.get("/api/health", (req, res) => res.json({ success: true, message: "Waed API is running", minClient: 6 }));
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/students", studentRoutes);
@@ -58,6 +63,12 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/student", studentPortalRoutes);
 app.use("/api/programs", programRoutes);
 app.use("/api/chat", chatRoutes);
+app.use("/api/exports", exportRoutes);
+app.use("/api/push", pushRoutes);
+// إعدادات وحالة المهام التشغيلية (الإدارة)
+app.get("/api/admin/ops/reminders", authController.protect, authController.allowTo("admin"), ops.getReminders);
+app.put("/api/admin/ops/reminders", authController.protect, authController.allowTo("admin"), ops.updateReminders);
+app.get("/api/admin/ops/jobs", authController.protect, authController.allowTo("admin"), ops.getJobs);
 app.use(notFound);
 app.use(globalError);
 

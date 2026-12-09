@@ -31,7 +31,7 @@ async function roomSummary(room) {
   const memberCount = await Member.countDocuments({ conversation: room._id, active: true });
   return {
     id: room._id, type: room.type, title: room.title, status: room.status, statusLabel: STATUS_LABELS[room.status],
-    statusReason: room.statusReason, autoMembers: room.autoMembers, halaqa: room.halaqa, memberCount,
+    statusReason: room.statusReason, autoMembers: room.autoMembers, halaqa: room.halaqa, program: room.program || null, memberCount,
     lastMessageAt: room.lastMessageAt,
   };
 }

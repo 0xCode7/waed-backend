@@ -8,6 +8,7 @@ const Halaqa = require("../models/halaqaModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const { assertObjectId } = require("../utils/validation");
+const { entriesFor } = require("../utils/reminders");
 const { notify, homeworkText } = require("../utils/notify");
 const { today, addDays } = require("../utils/dates");
 const audit = require("../utils/audit");
@@ -26,27 +27,12 @@ async function ensureDueReminders(user) {
   if (Date.now() - (lastCheck.get(key) || 0) < 10 * 60 * 1000) return;
   lastCheck.set(key, Date.now());
   if (lastCheck.size > 5000) lastCheck.clear();
-
   const students = await Student.find(user.role === "parent" ? { parent: user._id, active: true } : { userAccount: user._id, active: true })
-    .select("fullName").lean();
-  if (!students.length) return;
+    .select("fullName parent userAccount").lean();
   const todayDay = today();
-  const tomorrow = addDays(todayDay, 1);
-  const homework = await Homework.find({ student: { $in: students.map((s) => s._id) }, status: "pending", selfDoneAt: null, dueDay: { $in: [todayDay, tomorrow] } })
-    .select("student type portion description dueDay session").lean();
-  if (!homework.length) return;
-  const published = new Set((await HalaqaReport.find({ _id: { $in: homework.map((h) => h.session) }, status: { $ne: "open" } }).select("_id").lean()).map((s) => String(s._id)));
-  const names = new Map(students.map((s) => [String(s._id), s.fullName.split(" ")[0]]));
-  await notify(homework.filter((item) => published.has(String(item.session))).map((item) => {
-    const when = item.dueDay === todayDay ? "اليوم" : "غدًا";
-    const name = names.get(String(item.student));
-    return {
-      user: user._id, type: "homework_due", key: `homework_due:${item._id}`,
-      title: user.role === "parent" ? `موعد واجب ${name} ${when}` : `موعد واجبك ${when}`,
-      body: homeworkText([item]),
-      link: user.role === "parent" ? `/dashboard/children/${item.student}?tab=homework` : "/dashboard/homework",
-    };
-  }));
+  // نفس منطق التذكير المجدول (utils/reminders) — فقط إشعارات هذا المستخدم
+  const entries = await entriesFor(students, [todayDay, addDays(todayDay, 1)]);
+  await notify(entries.filter((entry) => String(entry.user) === key));
 }
 
 // GET /api/notifications?page&limit&unread=true

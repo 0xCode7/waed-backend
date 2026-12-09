@@ -12,7 +12,7 @@ const { formatPortion } = require("./quran");
 
 const clip = (text, max) => (text && text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
-async function notify(entries) {
+async function notify(entries, { throwOnError = false } = {}) {
   try {
     const list = entries.filter((entry) => entry?.user && entry.key && entry.title);
     if (!list.length) return 0;
@@ -38,9 +38,13 @@ async function notify(entries) {
     }));
     if (!ops.length) return 0;
     const result = await Notification.bulkWrite(ops, { ordered: false });
+    // إشعار الجهاز (Web Push) للإشعارات الجديدة فعلًا فقط — في الخلفية ولا يؤخر العملية
+    const fresh = Object.keys(result.upsertedIds || {}).map((index) => ops[Number(index)].updateOne.update.$setOnInsert);
+    if (fresh.length) require("./webPush").sendForEntries(fresh).catch(() => {});
     return result.upsertedCount || 0;
   } catch (error) {
     console.error("[notify] failed:", error.message);
+    if (throwOnError) throw error;
     return 0;
   }
 }

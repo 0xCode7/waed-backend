@@ -1,0 +1,73 @@
+// المجدول: يعمل داخل عملية الـAPI (pm2 fork). كل مهمة بقفل في MongoDB ← لا تشغيل مزدوج حتى لو تعددت العمليات.
+// يعطّل بـSCHEDULER_DISABLED=1. لا يعمل في الاختبارات (يُشغّل من server.js فقط).
+const JobRun = require("../models/jobRunModel");
+const { runLocked } = require("./jobs");
+const reminders = require("./reminders");
+const scanner = require("./attachmentScan");
+const cleanup = require("./uploadCleanup");
+const { today } = require("./dates");
+
+const MAX_DAILY_ATTEMPTS = 3;
+
+async function dailyDue(name, day) {
+  const runs = await JobRun.find({ name, day }).select("status").lean();
+  if (runs.some((r) => r.status === "ok")) return { due: false };
+  const failures = runs.filter((r) => r.status === "failed").length;
+  return { due: failures < MAX_DAILY_ATTEMPTS, attempt: failures + 1 };
+}
+
+const JOBS = [
+  {
+    name: "scan-retry",
+    everyMs: 2 * 60 * 1000,
+    run: async () => runLocked("scan-retry", async () => ({ queued: await scanner.retryPending() }), { ttlMs: 5 * 60 * 1000 }),
+  },
+  {
+    name: "homework-reminders",
+    everyMs: 10 * 60 * 1000,
+    run: async () => {
+      const settings = await reminders.getSettings();
+      const day = today();
+      if (!settings.enabled || reminders.centerHour() < settings.hour) return null;
+      const state = await dailyDue("homework-reminders", day);
+      if (!state.due) return null;
+      return runLocked("homework-reminders", () => reminders.sendDueReminders(settings), { day, attempt: state.attempt, ttlMs: 15 * 60 * 1000 });
+    },
+  },
+  {
+    name: "upload-cleanup",
+    everyMs: 60 * 60 * 1000,
+    run: async () => {
+      // يوميًا بعد 3 فجرًا بتوقيت المركز. الحذف الفعلي فقط عند UPLOAD_CLEANUP_APPLY=true، وإلا Dry Run مسجّل.
+      const day = today();
+      if (reminders.centerHour() < 3) return null;
+      const state = await dailyDue("upload-cleanup", day);
+      if (!state.due) return null;
+      const apply = process.env.UPLOAD_CLEANUP_APPLY === "true";
+      return runLocked("upload-cleanup", async () => {
+        const summary = await cleanup.run({ apply });
+        console.log(`[cleanup] ${JSON.stringify({ ...summary, plan: undefined })}`);
+        return { ...summary, plan: undefined };
+      }, { day, attempt: state.attempt, ttlMs: 30 * 60 * 1000 });
+    },
+  },
+];
+
+let timers = [];
+function start() {
+  if (process.env.SCHEDULER_DISABLED === "1") { console.log("[scheduler] disabled"); return; }
+  const last = new Map();
+  const tick = async () => {
+    for (const job of JOBS) {
+      if (Date.now() - (last.get(job.name) || 0) < job.everyMs) continue;
+      last.set(job.name, Date.now());
+      try { await job.run(); } catch (error) { console.error(`[scheduler] ${job.name}: ${error.message}`); }
+    }
+  };
+  timers.push(setTimeout(tick, 15 * 1000));
+  timers.push(setInterval(tick, 60 * 1000));
+  console.log("[scheduler] started");
+}
+const stop = () => { timers.forEach(clearInterval); timers = []; };
+
+module.exports = { start, stop, JOBS, dailyDue };

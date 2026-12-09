@@ -1,0 +1,40 @@
+// اشتراكات إشعارات الجهاز (Web Push) لكل مستخدم. الإذن يُطلب من المستخدم داخل المنصة بزر صريح.
+const PushSubscription = require("../models/pushSubscriptionModel");
+const catchAsync = require("../utils/catchAsync");
+const AppError = require("../utils/appError");
+const push = require("../utils/webPush");
+
+exports.config = catchAsync(async (req, res) => {
+  res.json({ success: true, data: { enabled: push.configured(), publicKey: push.publicKey(), subscriptions: await PushSubscription.countDocuments({ user: req.user._id }) } });
+});
+
+function parseSubscription(body) {
+  const sub = body?.subscription;
+  const endpoint = typeof sub?.endpoint === "string" ? sub.endpoint : "";
+  if (!/^https:\/\/[^\s]{10,990}$/.test(endpoint)) throw new AppError("اشتراك الإشعارات غير صالح", 400);
+  const p256dh = sub?.keys?.p256dh;
+  const auth = sub?.keys?.auth;
+  if (typeof p256dh !== "string" || typeof auth !== "string" || p256dh.length > 200 || auth.length > 100 || !p256dh || !auth) {
+    throw new AppError("اشتراك الإشعارات غير صالح", 400);
+  }
+  return { endpoint, keys: { p256dh, auth } };
+}
+
+exports.subscribe = catchAsync(async (req, res) => {
+  if (!push.configured()) throw new AppError("إشعارات الجهاز غير مفعلة على الخادم حاليًا", 503);
+  const { endpoint, keys } = parseSubscription(req.body);
+  // نفس الجهاز مع حساب آخر: الاشتراك ينتقل للحساب الحالي فقط (لا تصل إشعارات الحساب السابق)
+  await PushSubscription.findOneAndUpdate(
+    { endpoint },
+    { user: req.user._id, keys, userAgent: String(req.get("user-agent") || "").slice(0, 200), failures: 0 },
+    { upsert: true },
+  );
+  res.status(201).json({ success: true });
+});
+
+exports.unsubscribe = catchAsync(async (req, res) => {
+  const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint : "";
+  if (endpoint) await PushSubscription.deleteOne({ endpoint, user: req.user._id });
+  else await PushSubscription.deleteMany({ user: req.user._id });
+  res.json({ success: true });
+});

@@ -386,3 +386,4 @@ module.exports.missingDays = missingDays;
 module.exports.frequentAbsentees = frequentAbsentees;
 module.exports.FREQUENT_ABSENCE_MIN = FREQUENT_ABSENCE_MIN;
 module.exports.staffRecord = staffRecord;
+module.exports.studentInScope = studentInScope;

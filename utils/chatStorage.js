@@ -28,15 +28,49 @@ function filePath(key) {
   return path.join(uploadDir(), key.slice(0, 2), key);
 }
 
+// كتابة ذرّية: ملف مؤقت .tmp-* ثم rename — الرفع غير المكتمل لا يترك ملفًا بالاسم النهائي (والتنظيف يزيل المؤقت)
 async function save(buffer) {
   const key = crypto.randomBytes(24).toString("hex");
   const target = filePath(key);
+  const temp = path.join(path.dirname(target), `.tmp-${key}`);
   await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  await fsp.writeFile(target, buffer, { mode: 0o600, flag: "wx" });
+  await fsp.writeFile(temp, buffer, { mode: 0o600, flag: "wx" });
+  await fsp.rename(temp, target);
   return key;
 }
 
 const openRead = (key) => fs.createReadStream(filePath(key));
+const readBuffer = (key) => fsp.readFile(filePath(key));
 const exists = (key) => fsp.access(filePath(key)).then(() => true, () => false);
+const remove = (key) => fsp.rm(filePath(key), { force: true });
 
-module.exports = { uploadDir, enabled, save, openRead, exists };
+// جرد ملفات التخزين للتنظيف: { key|null, path, temp, mtimeMs }
+async function listFiles() {
+  const root = uploadDir();
+  if (!root) return [];
+  const out = [];
+  let dirs = [];
+  try { dirs = await fsp.readdir(root, { withFileTypes: true }); } catch { return []; }
+  for (const dir of dirs) {
+    if (!dir.isDirectory() || !/^[a-f0-9]{2}$/.test(dir.name)) continue;
+    const sub = path.join(root, dir.name);
+    for (const name of await fsp.readdir(sub)) {
+      const full = path.join(sub, name);
+      const stat = await fsp.stat(full).catch(() => null);
+      if (!stat?.isFile()) continue;
+      const temp = name.startsWith(".tmp-");
+      const key = /^[a-f0-9]{48}$/.test(name) ? name : null;
+      out.push({ key, path: full, temp, mtimeMs: stat.mtimeMs, size: stat.size });
+    }
+  }
+  return out;
+}
+
+const removePath = (full) => {
+  // حذف مسار فقط إن كان داخل مجلد التخزين (حماية من أي مسار خاطئ)
+  const root = uploadDir();
+  if (!root || !path.resolve(full).startsWith(root + path.sep)) throw new Error("refusing to delete outside upload dir");
+  return fsp.rm(full, { force: true });
+};
+
+module.exports = { uploadDir, enabled, save, openRead, readBuffer, exists, remove, listFiles, removePath };

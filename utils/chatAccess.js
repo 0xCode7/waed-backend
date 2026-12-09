@@ -11,6 +11,7 @@ const Halaqa = require("../models/halaqaModel");
 const Student = require("../models/studentModel");
 const User = require("../models/userModel");
 const Enrollment = require("../models/enrollmentModel");
+const Program = require("../models/programModel");
 const AppError = require("./appError");
 
 const CHAT_ROLES = ["admin", "teacher", "supervisor", "parent"];
@@ -99,7 +100,17 @@ async function desiredHalaqaMembers(halaqa) {
   // الحلقة المتوقفة تبقى غرفتها مغلقة (قراءة فقط) لنفس الأعضاء — السجل متاح لهم ولا إرسال
   add(halaqa.teacher, "teacher");
   add(halaqa.supervisor, "supervisor");
-  const parents = await Student.distinct("parent", { halaqa: halaqa._id, active: true });
+  let parents;
+  if (halaqa.program) {
+    // مجموعة برنامج: أولياء أمور الطلاب المسجلين فعليًا (enrolled) + مشرفو البرنامج
+    const program = await Program.findById(halaqa.program).select("supervisors").lean();
+    const supervisors = await User.find({ _id: { $in: program?.supervisors || [] }, role: "supervisor", active: true }).select("_id").lean();
+    supervisors.forEach((u) => add(u._id, "supervisor"));
+    const enrolled = await Enrollment.distinct("student", { group: halaqa._id, status: "enrolled" });
+    parents = await Student.distinct("parent", { _id: { $in: enrolled }, active: true });
+  } else {
+    parents = await Student.distinct("parent", { halaqa: halaqa._id, active: true });
+  }
   const activeParents = await User.find({ _id: { $in: parents }, role: "parent", active: true }).select("_id").lean();
   activeParents.forEach((u) => add(u._id, "parent"));
   // المعلم والمشرف لازم حسابات نشطة بنفس الدور
@@ -133,17 +144,25 @@ async function applyMembership(conversation, desired, { autoOnly = true } = {}) 
   return changed;
 }
 
-// إنشاء/مزامنة غرفة الحلقة (idempotent — لا تتكرر الغرفة أبدًا). مجموعات البرامج ليس لها غرف.
+// إنشاء/مزامنة غرفة الحلقة أو مجموعة البرنامج (idempotent — لا تتكرر الغرفة أبدًا)
 async function syncHalaqaRoom(halaqaOrId) {
   // ObjectId نفسه له خاصية _id، لذلك نفحص وجود حقول المستند فعلًا
   const isDoc = halaqaOrId && typeof halaqaOrId === "object" && "teacher" in halaqaOrId && "name" in halaqaOrId;
   const halaqa = isDoc ? halaqaOrId : await Halaqa.findById(halaqaOrId).lean();
-  if (!halaqa || halaqa.program) return null;
+  if (!halaqa) return null;
+  // مجموعة البرنامج: اسم الغرفة "البرنامج — المجموعة"، وتُغلق عند توقف المجموعة أو اكتمال البرنامج
+  let title = halaqa.name;
+  let open = halaqa.active;
+  if (halaqa.program) {
+    const program = await Program.findById(halaqa.program).select("name status").lean();
+    title = program ? `${program.name} — ${halaqa.name}` : halaqa.name;
+    open = halaqa.active && program?.status !== "completed";
+  }
   let conversation;
   try {
     conversation = await Conversation.findOneAndUpdate(
       { type: "halaqa", halaqa: halaqa._id },
-      { $setOnInsert: { type: "halaqa", halaqa: halaqa._id, title: halaqa.name, status: halaqa.active ? "active" : "closed", statusReason: halaqa.active ? null : "halaqa_inactive" } },
+      { $setOnInsert: { type: "halaqa", halaqa: halaqa._id, program: halaqa.program || null, title, status: open ? "active" : "closed", statusReason: open ? null : "halaqa_inactive" } },
       { upsert: true, returnDocument: "after" },
     );
   } catch (error) {
@@ -151,10 +170,10 @@ async function syncHalaqaRoom(halaqaOrId) {
     conversation = await Conversation.findOne({ type: "halaqa", halaqa: halaqa._id });
   }
   const set = {};
-  if (conversation.title !== halaqa.name) set.title = halaqa.name;
-  // إغلاق الحلقة يغلق الغرفة (قراءة فقط)، وإعادة تفعيلها تعيد فتح ما أُغلق بسببها فقط
-  if (!halaqa.active && conversation.status !== "closed") Object.assign(set, { status: "closed", statusReason: "halaqa_inactive" });
-  if (halaqa.active && conversation.status === "closed" && conversation.statusReason === "halaqa_inactive") Object.assign(set, { status: "active", statusReason: null });
+  if (conversation.title !== title) set.title = title;
+  // إغلاق الحلقة/المجموعة يغلق الغرفة (قراءة فقط)، وإعادة تفعيلها تعيد فتح ما أُغلق بسببها فقط
+  if (!open && conversation.status !== "closed") Object.assign(set, { status: "closed", statusReason: "halaqa_inactive" });
+  if (open && conversation.status === "closed" && conversation.statusReason === "halaqa_inactive") Object.assign(set, { status: "active", statusReason: null });
   if (Object.keys(set).length) {
     conversation = await Conversation.findByIdAndUpdate(conversation._id, set, { returnDocument: "after" });
   }
@@ -187,12 +206,18 @@ let lastFullSync = 0;
 async function syncForUser(user) {
   const halaqaIds = new Set();
   if (user.role === "parent") {
-    (await Student.distinct("halaqa", { parent: user._id, active: true, halaqa: { $ne: null } })).forEach((id) => halaqaIds.add(sid(id)));
+    const kids = await Student.find({ parent: user._id, active: true }).select("_id halaqa").lean();
+    kids.filter((k) => k.halaqa).forEach((k) => halaqaIds.add(sid(k.halaqa)));
+    (await Enrollment.distinct("group", { student: { $in: kids.map((k) => k._id) }, status: "enrolled", group: { $ne: null } })).forEach((id) => halaqaIds.add(sid(id)));
   } else if (user.role === "teacher" || user.role === "supervisor") {
-    (await Halaqa.distinct("_id", { [user.role]: user._id, program: null })).forEach((id) => halaqaIds.add(sid(id)));
+    (await Halaqa.distinct("_id", { [user.role]: user._id })).forEach((id) => halaqaIds.add(sid(id)));
+    if (user.role === "supervisor") {
+      const programs = await Program.distinct("_id", { supervisors: user._id });
+      (await Halaqa.distinct("_id", { program: { $in: programs } })).forEach((id) => halaqaIds.add(sid(id)));
+    }
   } else if (user.role === "admin" && Date.now() - lastFullSync > 60 * 1000) {
     lastFullSync = Date.now();
-    (await Halaqa.distinct("_id", { program: null })).forEach((id) => halaqaIds.add(sid(id)));
+    (await Halaqa.distinct("_id", {})).forEach((id) => halaqaIds.add(sid(id)));
   }
   const memberRooms = await Member.find({ user: user._id, active: true }).select("conversation").lean();
   const rooms = await Conversation.find({ _id: { $in: memberRooms.map((m) => m.conversation) }, type: "halaqa" }).select("halaqa").lean();
@@ -220,7 +245,10 @@ async function accessConversation(user, conversationId) {
 // هل يستطيع الإرسال الآن؟ (الغرفة الموقوفة/المغلقة والمحادثة الخاصة التي انتهت علاقتها: قراءة فقط)
 async function sendState(user, conversation) {
   if (conversation.status === "paused") return { canSend: false, reason: "الغرفة موقوفة مؤقتًا من الإدارة" };
-  if (conversation.status === "closed") return { canSend: false, reason: conversation.statusReason === "halaqa_inactive" ? "الغرفة مغلقة لأن الحلقة متوقفة" : "الغرفة مغلقة" };
+  if (conversation.status === "closed") {
+    const scope = conversation.program ? "المجموعة أو البرنامج متوقف" : "الحلقة متوقفة";
+    return { canSend: false, reason: conversation.statusReason === "halaqa_inactive" ? `الغرفة مغلقة لأن ${scope}` : "الغرفة مغلقة" };
+  }
   if (conversation.type === "direct") {
     const other = await Member.findOne({ conversation: conversation._id, user: { $ne: user._id }, active: true }).select("user").lean();
     const otherUser = other && await User.findById(other.user).select("role active name").lean();
@@ -229,8 +257,19 @@ async function sendState(user, conversation) {
   return { canSend: true, reason: null };
 }
 
+// مزامنة كل غرف مجموعات برنامج (بعد تغيير التسجيل أو المجموعات أو حالة البرنامج)
+async function syncProgramRooms(programId) {
+  const groups = await Halaqa.find({ program: programId }).lean();
+  const changed = [];
+  for (const group of groups) {
+    const result = await syncHalaqaRoom(group);
+    if (result) changed.push(result);
+  }
+  return changed;
+}
+
 module.exports = {
-  CHAT_ROLES, ROOM_ROLES, ROLE_LABELS, STAFF_ROOM_TITLES,
+  CHAT_ROLES, syncProgramRooms, ROOM_ROLES, ROLE_LABELS, STAFF_ROOM_TITLES,
   assertChatRole, canDirect, contactsFor, directKey, parentTeacherIds,
   syncHalaqaRoom, syncStaffRoom, syncForUser, accessConversation, sendState,
 };

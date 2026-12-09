@@ -4,6 +4,8 @@ const os = require("os");
 const path = require("path");
 const UPLOADS = fs.mkdtempSync(path.join(os.tmpdir(), "waed-chat-test-"));
 process.env.UPLOAD_DIR = UPLOADS;
+// فحص الفيروسات له اختباراته الخاصة (finalRelease.test.js بخادم clamd)؛ هنا تجاوز التطوير المسموح خارج الإنتاج فقط
+process.env.CLAMAV_MODE = "off";
 
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
@@ -16,6 +18,7 @@ const Message = require("../../models/messageModel");
 const Notification = require("../../models/notificationModel");
 const AuditLog = require("../../models/auditLogModel");
 const h = require("../support/testServer");
+const scanner = require("../../utils/attachmentScan");
 
 const api = (method, p, token, body) => h.api(method, p, { token, body });
 const ok = (res, status = 200) => assert.equal(res.status, status, JSON.stringify(res.json));
@@ -38,7 +41,9 @@ async function upload(token, conversationId, buffer, { name = "تسجيل.webm",
     },
     body: buffer,
   });
-  return { status: response.status, json: await response.json().catch(() => ({})) };
+  const result = { status: response.status, json: await response.json().catch(() => ({})) };
+  await scanner.idle();
+  return result;
 }
 
 async function download(token, id) {

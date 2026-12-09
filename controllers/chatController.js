@@ -15,6 +15,7 @@ const events = require("../utils/chatEvents");
 const storage = require("../utils/chatStorage");
 const { sniff, mp4Duration, safeName, LIMITS, BLOCKED_EXT, EXT, MB } = require("../utils/fileType");
 const access = require("../utils/chatAccess");
+const scanner = require("../utils/attachmentScan");
 
 const PAGE = 30;
 const DELETE_WINDOW_MS = 15 * 60 * 1000;
@@ -51,7 +52,8 @@ const objectId = (value, message) => {
 };
 
 // ===== التحويل لشكل الرد =====
-const attachmentView = (a) => a && ({ id: a._id, kind: a.kind, mime: a.mime, size: a.size, name: a.name, duration: a.duration });
+// المرفق بدون حالة فحص (أقدم من الفحص) يُعامل كـpending حتى يُفحص
+const attachmentView = (a) => a && ({ id: a._id, kind: a.kind, mime: a.mime, size: a.size, name: a.name, duration: a.duration, scanStatus: a.purgedAt && a.scanStatus !== "infected" ? "unavailable" : a.scanStatus || "pending" });
 
 function messageView(m) {
   const deleted = Boolean(m.deletedAt);
@@ -78,7 +80,7 @@ function messageView(m) {
 }
 
 const MESSAGE_POPULATE = [
-  { path: "attachment", select: "kind mime size name duration" },
+  { path: "attachment", select: "kind mime size name duration scanStatus purgedAt" },
   { path: "replyTo", select: "senderName text kind deletedAt attachment", populate: { path: "attachment", select: "kind" } },
 ];
 
@@ -104,7 +106,8 @@ async function conversationView(conversation, member, user, { withUnread = true 
     base.subtitle = access.ROLE_LABELS[other?.user?.role] || "";
     base.otherReadAt = other?.lastReadAt || null;
   } else if (conversation.type === "halaqa") {
-    base.subtitle = "غرفة الحلقة";
+    base.subtitle = conversation.program ? "غرفة مجموعة البرنامج" : "غرفة الحلقة";
+    base.program = conversation.program || null;
   } else {
     base.subtitle = conversation.type === "admin_teachers" ? "غرفة الإدارة والمعلمين" : "غرفة الإدارة والمشرفين";
   }
@@ -241,6 +244,7 @@ exports.sendMessage = catchAsync(async (req, res) => {
   if (body.attachmentId) {
     attachment = await Attachment.findOne({ _id: objectId(body.attachmentId, "المرفق غير صحيح"), conversation: conversation._id, uploader: req.user._id, message: null });
     if (!attachment) throw new AppError("المرفق غير موجود أو مستخدم بالفعل", 400);
+    if (attachment.scanStatus === "infected") throw new AppError("لا يمكن إرسال هذا الملف: كشف الفحص أنه غير آمن", 400);
   }
   if (!text && !attachment) throw new AppError("اكتب رسالة أو أرفق ملفًا", 400);
   let replyTo = null;
@@ -360,8 +364,10 @@ exports.uploadAttachment = catchAsync(async (req, res) => {
   const name = safeName(rawName, fallback);
   const key = await storage.save(buffer);
   const attachment = await Attachment.create({
-    conversation: conversation._id, uploader: req.user._id, kind, mime, size: buffer.length, name, storageKey: key, duration,
+    conversation: conversation._id, uploader: req.user._id, kind, mime, size: buffer.length, name, storageKey: key, duration, scanStatus: "pending",
   });
+  // الفحص في الخلفية — الملف مقفول حتى تكتمل النتيجة clean
+  scanner.enqueue(attachment._id);
   res.status(201).json({ success: true, data: attachmentView(attachment) });
 });
 
@@ -375,6 +381,11 @@ exports.downloadAttachment = catchAsync(async (req, res) => {
     const message = await Message.findById(attachment.message).select("deletedAt").lean();
     if (!message || message.deletedAt) throw new AppError("المرفق غير موجود", 404);
   }
+  const scan = attachment.scanStatus || "pending";
+  if (scan === "infected") throw new AppError("تم حظر هذا الملف لأن الفحص كشف أنه غير آمن", 410, "SCAN_INFECTED");
+  if (attachment.purgedAt) throw new AppError("الملف لم يعد متاحًا", 410, "FILE_PURGED");
+  if (scan === "pending") throw new AppError("جاري فحص الملف للتأكد من سلامته. حاول بعد لحظات", 409, "SCAN_PENDING");
+  if (scan !== "clean") throw new AppError("تعذر فحص الملف حاليًا، وسيُعاد فحصه تلقائيًا. لا يمكن فتحه قبل التأكد من سلامته", 409, "SCAN_FAILED");
   if (!storage.enabled() || !(await storage.exists(attachment.storageKey))) throw new AppError("الملف غير متاح حاليًا", 404);
   const disposition = req.query.download === "1" ? "attachment" : "inline";
   res.set({
@@ -413,6 +424,20 @@ exports.syncHalaqaRoomSafe = async (halaqaId) => {
     }
   } catch (error) {
     console.error("[chat] halaqa room sync failed:", error.message);
+  }
+};
+
+// غرف مجموعات البرنامج بعد أي تغيير في التسجيل/المجموعات (فشلها لا يُفشل العملية الأصلية)
+exports.syncProgramRoomsSafe = async (programId) => {
+  try {
+    const results = await access.syncProgramRooms(programId);
+    results.forEach((result) => {
+      if (result.changed.added.length || result.changed.removed.length) {
+        events.publish([...result.changed.added, ...result.changed.removed], "conversations", { conversationId: result.conversation._id });
+      }
+    });
+  } catch (error) {
+    console.error("[chat] program rooms sync failed:", error.message);
   }
 };
 
