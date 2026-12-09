@@ -14,6 +14,8 @@ const halaqaReportSchema = new mongoose.Schema({
   // open = جارية (لا يراها ولي الأمر) / completed = أنهاها المعلم وأصبحت متاحة لولي الأمر.
   // الجلسات القديمة (بدون الحقل) تُعامل كمكتملة.
   status: { type: String, enum: ["open", "completed"], default: "completed" },
+  // رابط اجتماع لهذه الجلسة فقط (اختياري، يتجاوز رابط المجموعة)
+  meetingLink: { type: String, trim: true, maxlength: 500 },
   completedAt: { type: Date },
   completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
 }, { timestamps: true });

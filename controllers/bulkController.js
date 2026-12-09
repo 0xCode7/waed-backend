@@ -58,6 +58,7 @@ exports.bulkStudents = catchAsync(async (req, res) => {
   if (action === "assign") {
     target = await Halaqa.findById(assertObjectId(req.body.halaqa, "اختر الحلقة")).populate("teacher", "name active");
     if (!target) throw new AppError("الحلقة غير موجودة", 400);
+    if (target.program) throw new AppError("هذه مجموعة برنامج — وزّع الطلاب عليها من صفحة البرنامج", 400);
     if (!target.active) throw new AppError("الحلقة متوقفة — فعّلها أولًا أو اختر حلقة أخرى", 400);
   }
 

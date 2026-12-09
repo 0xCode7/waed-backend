@@ -9,8 +9,10 @@ const { assertObjectId } = require("../utils/validation");
 const { halaqaFilterFor } = require("../utils/scope");
 const { effectiveDays, normalizeDays } = require("../utils/schedule");
 const audit = require("../utils/audit");
+const Enrollment = require("../models/enrollmentModel");
+const { enrolledCounts, parseMeetingLink } = require("../utils/enrollment");
 
-const HALAQA_AUDIT_FIELDS = ["name", "teacher", "supervisor", "active", "days", "startTime", "location"];
+const HALAQA_AUDIT_FIELDS = ["name", "teacher", "supervisor", "active", "days", "startTime", "location", "deliveryMode", "capacity"];
 function halaqaAction(changes) {
   const fields = changes.map((item) => item.field);
   if (fields.includes("teacher")) return "halaqa.teacher_change";
@@ -19,7 +21,7 @@ function halaqaAction(changes) {
   return "halaqa.update";
 }
 
-const HALAQA_FIELDS = ["name", "teacher", "supervisor", "schedule", "days", "startTime", "location", "active"];
+const HALAQA_FIELDS = ["name", "teacher", "supervisor", "schedule", "days", "startTime", "location", "active", "deliveryMode", "meetingLink", "capacity"];
 
 const pick = (body, fields) => fields.reduce((result, field) => {
   if (body[field] !== undefined) result[field] = body[field];
@@ -49,6 +51,8 @@ const normalizeSchedule = (updates) => {
     updates.days = days;
   }
   if (updates.startTime === "" || updates.startTime === null) updates.startTime = undefined;
+  if (updates.meetingLink !== undefined) updates.meetingLink = parseMeetingLink(updates.meetingLink) || undefined;
+  if (updates.capacity === "" || updates.capacity === null) updates.capacity = undefined;
   return updates;
 };
 
@@ -58,7 +62,7 @@ const withComputed = (halaqa) => ({ ...halaqa, effectiveDays: effectiveDays(hala
 
 // عدد الطلاب النشطين وآخر تقرير لكل حلقة
 const halaqaStats = async (halaqaIds) => {
-  const [counts, reports] = await Promise.all([
+  const [counts, reports, enrolledFor] = await Promise.all([
     Student.aggregate([
       { $match: { halaqa: { $in: halaqaIds }, active: true } },
       { $group: { _id: "$halaqa", count: { $sum: 1 } } },
@@ -67,11 +71,13 @@ const halaqaStats = async (halaqaIds) => {
       { $match: { halaqa: { $in: halaqaIds } } },
       { $group: { _id: "$halaqa", lastReportDate: { $max: "$date" } } },
     ]),
+    enrolledCounts(halaqaIds),
   ]);
   const countMap = new Map(counts.map((item) => [String(item._id), item.count]));
   const reportMap = new Map(reports.map((item) => [String(item._id), item.lastReportDate]));
   return (id) => ({
-    studentsCount: countMap.get(String(id)) || 0,
+    // طلاب الحلقة التقليديون + الملتحقون بها كمجموعة برنامج
+    studentsCount: (countMap.get(String(id)) || 0) + enrolledFor(id),
     lastReportDate: reportMap.get(String(id)) || null,
   });
 };
@@ -81,6 +87,12 @@ exports.getHalaqas = catchAsync(async (req, res) => {
   const filter = { ...halaqaFilterFor(req.user) };
   if (typeof req.query.keyword === "string" && req.query.keyword.trim()) filter.name = { $regex: escapeRegex(req.query.keyword.trim()), $options: "i" };
   if (req.query.active === "true" || req.query.active === "false") filter.active = req.query.active === "true";
+  // مجموعات البرامج تُدار من صفحة البرنامج؛ قائمة حلقات الإدارة تعرض الحلقات التقليدية افتراضيًا
+  if (typeof req.query.program === "string" && req.query.program) {
+    filter.program = req.query.program === "none" ? null : assertObjectId(req.query.program, "البرنامج غير صحيح");
+  } else if (req.user.role === "admin" && req.query.includeGroups !== "true") {
+    filter.program = null;
+  }
   if (typeof req.query.teacher === "string" && req.query.teacher && req.user.role === "admin") {
     filter.teacher = assertObjectId(req.query.teacher, "حساب المعلم غير صحيح");
   }
@@ -88,7 +100,7 @@ exports.getHalaqas = catchAsync(async (req, res) => {
     filter.supervisor = req.query.supervisor === "none" ? null : assertObjectId(req.query.supervisor, "حساب المشرف غير صحيح");
   }
 
-  const halaqas = await Halaqa.find(filter).populate("teacher", teacherFields(req.user)).populate("supervisor", "name").sort("name");
+  const halaqas = await Halaqa.find(filter).populate("teacher", teacherFields(req.user)).populate("supervisor", "name").populate("program", "name status").sort("name");
   const statsFor = await halaqaStats(halaqas.map((item) => item._id));
   const data = halaqas.map((item) => ({ ...withComputed(item.toObject()), ...statsFor(item._id) }));
   res.json({ success: true, results: data.length, data });
@@ -96,14 +108,24 @@ exports.getHalaqas = catchAsync(async (req, res) => {
 
 exports.getHalaqa = catchAsync(async (req, res) => {
   const filter = { _id: assertObjectId(req.params.id), ...halaqaFilterFor(req.user) };
-  const halaqa = await Halaqa.findOne(filter).populate("teacher", teacherFields(req.user)).populate("supervisor", "name");
+  const halaqa = await Halaqa.findOne(filter).populate("teacher", teacherFields(req.user)).populate("supervisor", "name").populate("program", "name status deliveryMode");
   if (!halaqa) throw new AppError("الحلقة غير موجودة أو ليس لديك صلاحية", 404);
 
-  const [statsFor, students] = await Promise.all([
+  const [statsFor, students, enrollments] = await Promise.all([
     halaqaStats([halaqa._id]),
     Student.find({ halaqa: halaqa._id }).select("fullName age gender active memorizedJuz level").sort("fullName"),
+    halaqa.program ? Enrollment.find({ group: halaqa._id, status: { $in: ["enrolled", "suspended"] } })
+      .populate("student", "fullName age gender active memorizedJuz level").lean() : [],
   ]);
-  res.json({ success: true, data: { ...withComputed(halaqa.toObject()), ...statsFor(halaqa._id), students } });
+  // مجموعة برنامج: الطلاب هم الملتحقون بها (الموقوف يظهر غير نشط في المجموعة)
+  const enrolledStudents = enrollments.filter((item) => item.student).map((item) => ({
+    ...item.student,
+    active: item.student.active && item.status === "enrolled",
+    enrollmentStatus: item.status,
+  }));
+  const list = [...students.map((item) => item.toObject()), ...enrolledStudents]
+    .sort((a, b) => a.fullName.localeCompare(b.fullName, "ar"));
+  res.json({ success: true, data: { ...withComputed(halaqa.toObject()), ...statsFor(halaqa._id), students: list } });
 });
 
 exports.createHalaqa = catchAsync(async (req, res) => {
@@ -126,7 +148,9 @@ exports.updateHalaqa = catchAsync(async (req, res) => {
   if (updates.teacher) await ensureTeacher(updates.teacher);
   if (updates.supervisor !== undefined) updates.supervisor = await ensureSupervisor(updates.supervisor);
   const unset = {};
-  if ("startTime" in updates && updates.startTime === undefined) { delete updates.startTime; unset.startTime = 1; }
+  ["startTime", "meetingLink", "capacity"].forEach((field) => {
+    if (field in updates && updates[field] === undefined) { delete updates[field]; unset[field] = 1; }
+  });
   const before = await Halaqa.findById(assertObjectId(req.params.id)).lean();
   if (!before) throw new AppError("الحلقة غير موجودة", 404);
   const halaqa = await Halaqa.findByIdAndUpdate(before._id, { ...updates, ...(Object.keys(unset).length ? { $unset: unset } : {}) }, {
@@ -134,7 +158,7 @@ exports.updateHalaqa = catchAsync(async (req, res) => {
     runValidators: true,
   }).populate("teacher", "name phone").populate("supervisor", "name");
   if (!halaqa) throw new AppError("الحلقة غير موجودة", 404);
-  const after = { ...before, ...updates, ...(unset.startTime ? { startTime: null } : {}) };
+  const after = { ...before, ...updates, ...Object.fromEntries(Object.keys(unset).map((field) => [field, null])) };
   const changes = audit.diff(before, after, HALAQA_AUDIT_FIELDS);
   if (changes.length) {
     await audit.record(req.user, {

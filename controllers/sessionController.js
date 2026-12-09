@@ -14,6 +14,7 @@ const { canAccessHalaqa, halaqaFieldScope } = require("../utils/scope");
 const { effectiveDays } = require("../utils/schedule");
 const { ayahCount } = require("../utils/quran");
 const { notifySessionCompleted } = require("../utils/notify");
+const { enrolledStudentIds, parseMeetingLink } = require("../utils/enrollment");
 const {
   today, assertDay, dateFromDay, addDays, daysBetween, weekdayOf, dayOf,
 } = require("../utils/dates");
@@ -55,13 +56,17 @@ function assertCanEdit(user, session, halaqa) {
 
 // طلاب الجلسة: طلاب الحلقة النشطون حاليًا + أي طالب له سجل في الجلسة (حتى لو انتقل بعدها)
 async function rosterFor(session) {
-  const withRecords = await FollowUp.distinct("student", { report: session._id });
+  const [withRecords, enrolled] = await Promise.all([
+    FollowUp.distinct("student", { report: session._id }),
+    enrolledStudentIds([session.halaqa]),
+  ]);
+  const enrolledSet = new Set(enrolled.map(String));
   const students = await Student.find({
-    $or: [{ halaqa: session.halaqa, active: true }, { _id: { $in: withRecords } }],
+    $or: [{ halaqa: session.halaqa, active: true }, { _id: { $in: [...withRecords, ...enrolled] } }],
   }).select("fullName level memorizedJuz halaqa active").sort("fullName").limit(MAX_ROSTER).lean();
   return students.map((student) => ({
     ...student,
-    inHalaqa: student.active && String(student.halaqa) === String(session.halaqa),
+    inHalaqa: student.active && (String(student.halaqa) === String(session.halaqa) || enrolledSet.has(String(student._id))),
   }));
 }
 
@@ -117,6 +122,9 @@ const serializeSession = (session, halaqa, extra = {}) => ({
   generalTopic: session.generalTopic || null,
   generalNotes: session.generalNotes || null,
   completedAt: session.completedAt || null,
+  // مجموعات البرامج الأونلاين: رابط الجلسة أو رابط المجموعة (للمعلم/المشرف/الإدارة ضمن النطاق فقط)
+  deliveryMode: halaqa.deliveryMode || "in_person",
+  meetingLink: session.meetingLink || halaqa.meetingLink || null,
   ...extra,
 });
 
@@ -456,6 +464,8 @@ exports.updateSession = catchAsync(async (req, res) => {
   const notes = parseNote(req.body.generalNotes, 1000, "ملاحظة الجلسة");
   if (topic !== undefined) session.generalTopic = topic || undefined;
   if (notes !== undefined) session.generalNotes = notes || undefined;
+  const link = parseMeetingLink(req.body.meetingLink);
+  if (link !== undefined) session.meetingLink = link || undefined;
   let justCompleted = false;
   if (req.body.status !== undefined) {
     if (!["open", "completed"].includes(req.body.status)) throw new AppError("حالة الجلسة غير صحيحة", 400);
