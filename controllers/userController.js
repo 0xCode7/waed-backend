@@ -11,6 +11,7 @@ const {
 } = require("../utils/accounts");
 const HalaqaReport = require("../models/halaqaReportModel");
 const audit = require("../utils/audit");
+const chatEvents = require("../utils/chatEvents");
 const { today, addDays } = require("../utils/dates");
 const { parsePhone, assertPassword, assertObjectId } = require("../utils/validation");
 
@@ -164,6 +165,8 @@ exports.updateUser = catchAsync(async (req, res) => {
     runValidators: true,
   });
   if (!user) throw new AppError("المستخدم غير موجود", 404);
+  // الحساب الموقوف يُقطع اتصاله الفوري بالمحادثات فورًا
+  if (updates.active === false || (updates.role && updates.role !== before.role)) chatEvents.disconnect(user._id);
   const changes = audit.diff(before, { ...before, ...updates }, ["name", "phone", "gender", "role", "active"]);
   if (changes.length) {
     const fields = changes.map((item) => item.field);

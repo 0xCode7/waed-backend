@@ -15,6 +15,7 @@ const requestRoutes = require("./routes/requestRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
 const studentPortalRoutes = require("./routes/studentPortalRoutes");
 const programRoutes = require("./routes/programRoutes");
+const chatRoutes = require("./routes/chatRoutes");
 const { notFound, globalError } = require("./middlewares/errorMiddleware");
 const { securityHeaders } = require("./middlewares/securityHeaders");
 const { rejectOperatorKeys } = require("./utils/validation");
@@ -56,6 +57,7 @@ app.use("/api/requests", requestRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/student", studentPortalRoutes);
 app.use("/api/programs", programRoutes);
+app.use("/api/chat", chatRoutes);
 app.use(notFound);
 app.use(globalError);
 
