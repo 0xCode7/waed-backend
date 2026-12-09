@@ -11,6 +11,8 @@ const pushSubscriptionSchema = new mongoose.Schema({
   userAgent: { type: String, maxlength: 200 },
   lastSuccessAt: { type: Date, default: null },
   failures: { type: Number, default: 0 },
+  // معاينة محتوى الرسائل على شاشة القفل لهذا الجهاز (مغلقة افتراضيًا)
+  preview: { type: Boolean, default: false },
 }, { timestamps: true });
 
 pushSubscriptionSchema.index({ user: 1 });

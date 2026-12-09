@@ -5,7 +5,26 @@ const AppError = require("../utils/appError");
 const push = require("../utils/webPush");
 
 exports.config = catchAsync(async (req, res) => {
-  res.json({ success: true, data: { enabled: push.configured(), publicKey: push.publicKey(), subscriptions: await PushSubscription.countDocuments({ user: req.user._id }) } });
+  // device: إعدادات هذا الجهاز (عند تمرير endpoint يخص المستخدم نفسه)
+  const endpoint = typeof req.query.endpoint === "string" ? req.query.endpoint : "";
+  const device = endpoint ? await PushSubscription.findOne({ endpoint, user: req.user._id }).select("preview").lean() : null;
+  res.json({
+    success: true,
+    data: {
+      enabled: push.configured(), publicKey: push.publicKey(),
+      subscriptions: await PushSubscription.countDocuments({ user: req.user._id }),
+      device: device ? { preview: device.preview } : null,
+    },
+  });
+});
+
+// POST /push/preferences { endpoint, preview } — معاينة محتوى الرسائل لهذا الجهاز فقط
+exports.preferences = catchAsync(async (req, res) => {
+  const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint : "";
+  if (typeof req.body?.preview !== "boolean") throw new AppError("قيمة الإعداد غير صحيحة", 400);
+  const updated = await PushSubscription.findOneAndUpdate({ endpoint, user: req.user._id }, { preview: req.body.preview }, { returnDocument: "after" });
+  if (!updated) throw new AppError("فعّل إشعارات هذا الجهاز أولًا", 404);
+  res.json({ success: true, data: { preview: updated.preview } });
 });
 
 function parseSubscription(body) {

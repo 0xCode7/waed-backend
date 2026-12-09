@@ -432,6 +432,23 @@ describe("final release", { concurrency: false }, () => {
         assert.match(headers.authorization, /^vapid t=.+, k=/);
         assert.equal(headers["content-encoding"], "aes128gcm");
         assert.ok(!body.toString("latin1").includes("رسالة سرية") && !body.includes(Buffer.from("رسالة سرية")), "payload encrypted");
+        // فك التشفير بمفتاح العميل: اسم المرسل والغرفة، بدون محتوى الرسالة افتراضيًا
+        const ece = require("http_ece");
+        const open = (buf) => JSON.parse(ece.decrypt(buf, { version: "aes128gcm", privateKey: client, authSecret: subscription.keys.auth }).toString());
+        const shown = open(body);
+        assert.equal(shown.title, "واعد — الرسائل");
+        assert.equal(shown.body, "ولي أمر أول\nأرسل رسالة جديدة في غرفة حلقة الإصدار.");
+        assert.equal(shown.url, `/dashboard/messages/${ctx.room}`);
+        assert.equal(shown.tag, `waed-msg-${ctx.room}`);
+        // المعاينة: لهذا الجهاز فقط، ومن صاحبه فقط
+        assert.equal((await api("POST", "/push/preferences", ctx.P1, { endpoint: subscription.endpoint, preview: true })).status, 404, "not the owner");
+        ok(await api("POST", "/push/preferences", ctx.T1, { endpoint: subscription.endpoint, preview: true }));
+        const cfgDevice = await h.api("GET", `/push/config?endpoint=${encodeURIComponent(subscription.endpoint)}`, { token: ctx.T1 });
+        assert.equal(cfgDevice.json.data.device.preview, true);
+        ok(await api("POST", `/chat/conversations/${ctx.room}/read`, ctx.T1));
+        ok(await api("POST", `/chat/conversations/${ctx.room}/messages`, ctx.P1, { text: "نص المعاينة المسموح" }), 201);
+        for (let i = 0; i < 50 && received.length < 2; i += 1) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(open(received[1].body).body, "ولي أمر أول · حلقة الإصدار\nنص المعاينة المسموح");
         await new Promise((r) => setTimeout(r, 100));
         assert.ok((await PushSubscription.findOne({ endpoint: subscription.endpoint }).lean()).lastSuccessAt);
         reply = 410;
@@ -450,11 +467,19 @@ describe("final release", { concurrency: false }, () => {
       }
     });
 
-    test("generic lock-screen text per type", () => {
+    test("lock-screen text: sender and room, no private content; safe deep links", () => {
       const push = require("../../utils/webPush");
-      const payload = JSON.parse(push.payloadFor({ type: "message", link: "/dashboard/messages/x", title: "رسالة جديدة من فلان", body: "نص خاص" }));
-      assert.equal(payload.body, "لديك رسالة جديدة");
-      assert.ok(!JSON.stringify(payload).includes("نص خاص"));
+      const msg = (extra, opt) => JSON.parse(push.payloadFor({ type: "message", key: "message:abc:1", link: "/dashboard/messages/abc", title: "t", body: "نص خاص", push: { sender: "أحمد محمد", preview: "نص خاص", tag: "msg-abc", ...extra } }, opt));
+      assert.deepEqual(msg({ place: "حلقة الفجر", room: "halaqa" }), { title: "واعد — الرسائل", body: "أحمد محمد\nأرسل رسالة جديدة في غرفة حلقة الفجر.", url: "/dashboard/messages/abc", tag: "waed-msg-abc" });
+      assert.equal(msg({ place: null, room: "direct" }).body, "أحمد محمد\nأرسل لك رسالة خاصة.");
+      assert.equal(msg({ place: null, room: "direct" }, { preview: true }).body, "أحمد محمد\nنص خاص");
+      const hw = JSON.parse(push.payloadFor({ type: "homework_due", key: "homework_due:h1", title: "موعد واجب يوسف غدًا", body: "حفظ", link: "/dashboard/children/k1?tab=homework" }));
+      assert.equal(hw.body, "تذكير: موعد تسليم واجب قريب.", "no child name by default");
+      assert.equal(hw.url, "/dashboard/children/k1?tab=homework");
+      assert.notEqual(hw.tag, JSON.parse(push.payloadFor({ type: "homework_due", key: "homework_due:h2" })).tag, "separate reminders do not replace each other");
+      for (const bad of ["javascript:alert(1)", "https://evil.example/dashboard", "//evil.example", "/dashboard/../admin", "/dashboard/x?<script>", "/outside"]) {
+        assert.equal(push.safeLink(bad), "/dashboard/notifications", bad);
+      }
     });
   });
 

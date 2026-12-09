@@ -3,20 +3,27 @@
 const webpush = require("web-push");
 const PushSubscription = require("../models/pushSubscriptionModel");
 
-const GENERIC = {
-  message: "لديك رسالة جديدة",
-  homework_due: "تذكير بموعد واجب",
-  homework: "تمت إضافة واجب جديد",
-  followup: "تحديث جديد من الحلقة",
-  absence: "تحديث جديد من الحلقة",
-  request_new: "تحديث في طلبات التواصل",
-  request_reply: "يوجد رد على طلبك",
-  request_parent_reply: "تحديث في طلبات التواصل",
-  request_status: "تحديث في طلبك",
-  announcement: "إعلان جديد من المركز",
-  account: "تحديث في حسابك",
-  program: "تحديث في البرامج",
+// عنوان كل نوع ووصف افتراضي آمن لشاشة القفل (بدون أسماء طلاب أو محتوى)
+const CATEGORY = {
+  message: ["الرسائل", "أرسل لك رسالة جديدة."],
+  homework_due: ["الواجبات", "تذكير: موعد تسليم واجب قريب."],
+  homework: ["الواجبات", "تمت إضافة واجب جديد."],
+  followup: ["المتابعة", "تم تسجيل متابعة جديدة من الحلقة."],
+  absence: ["المتابعة", "تم تسجيل الحضور في الحلقة."],
+  request_new: ["طلبات التواصل", "وصل طلب جديد."],
+  request_reply: ["طلبات التواصل", "يوجد رد جديد على طلبك."],
+  request_parent_reply: ["طلبات التواصل", "رد ولي الأمر على الطلب."],
+  request_status: ["طلبات التواصل", "تغيّرت حالة طلبك."],
+  announcement: ["إعلانات المركز", "إعلان جديد من المركز."],
+  account: ["حسابك", "تحديث في حسابك."],
+  program: ["البرامج", "تحديث في البرامج."],
 };
+const ROOM_WORD = { halaqa: "غرفة", admin_teachers: "غرفة", admin_supervisors: "غرفة" };
+
+// الوجهة: مسار داخلي فقط بصيغة آمنة (المعرفات من الخادم). أي شيء آخر ← صفحة الإشعارات
+const SAFE_LINK = /^\/dashboard(\/[A-Za-z0-9_-]+)*(\?[A-Za-z0-9_=&-]{0,80})?$/;
+const safeLink = (link) => (typeof link === "string" && SAFE_LINK.test(link) ? link : "/dashboard/notifications");
+const clip = (text, max) => (text && text.length > max ? `${text.slice(0, max - 1)}…` : text || "");
 
 let configuredKey = null;
 function configured() {
@@ -31,12 +38,24 @@ function configured() {
 
 const publicKey = () => (configured() ? process.env.VAPID_PUBLIC_KEY : null);
 
-function payloadFor(entry) {
+// نص الإشعار: "واعد — <النوع>" + اسم المرسل والغرفة للرسائل. المحتوى فقط عند تفعيل المعاينة على الجهاز.
+function payloadFor(entry, { preview = false } = {}) {
+  const [category, generic] = CATEGORY[entry.type] || ["إشعار", "لديك إشعار جديد."];
+  const meta = entry.push || {};
+  let body;
+  if (entry.type === "message" && meta.sender) {
+    const where = meta.place ? ` في ${ROOM_WORD[meta.room] || "غرفة"} ${meta.place}` : "";
+    const action = meta.place ? `أرسل رسالة جديدة${where}.` : "أرسل لك رسالة خاصة.";
+    body = preview && meta.preview ? `${meta.sender}${meta.place ? ` · ${meta.place}` : ""}\n${clip(meta.preview, 120)}` : `${meta.sender}\n${action}`;
+  } else {
+    body = preview ? clip([entry.title, entry.body].filter(Boolean).join("\n"), 180) : generic;
+  }
   return JSON.stringify({
-    title: "واعد",
-    body: GENERIC[entry.type] || "لديك إشعار جديد",
-    url: entry.link && entry.link.startsWith("/dashboard") ? entry.link : "/dashboard",
-    tag: entry.type === "message" ? "waed-message" : `waed-${entry.type}`,
+    title: `واعد — ${category}`,
+    body,
+    url: safeLink(entry.link),
+    // نفس المحادثة/النوع يستبدل الإشعار السابق بدل تكديسه
+    tag: meta.tag ? `waed-${meta.tag}` : `waed-${String(entry.key || entry.type).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 60)}`,
   });
 }
 
@@ -50,7 +69,7 @@ async function sendForEntries(entries) {
   let removed = 0;
   await Promise.all(subs.map(async (sub) => {
     try {
-      await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payloadFor(byUser.get(String(sub.user))), { TTL: 24 * 3600, urgency: "normal", timeout: 10000 });
+      await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payloadFor(byUser.get(String(sub.user)), { preview: sub.preview }), { TTL: 24 * 3600, urgency: "normal", timeout: 10000 });
       sent += 1;
       await PushSubscription.updateOne({ _id: sub._id }, { lastSuccessAt: new Date(), failures: 0 });
     } catch (error) {
@@ -67,4 +86,4 @@ async function sendForEntries(entries) {
   return { sent, removed };
 }
 
-module.exports = { configured, publicKey, sendForEntries, payloadFor, GENERIC };
+module.exports = { configured, publicKey, sendForEntries, payloadFor, safeLink, CATEGORY };

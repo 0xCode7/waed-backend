@@ -218,9 +218,12 @@ async function notifyRecipients(conversation, message, sender) {
   const title = conversation.type === "direct" ? `رسالة جديدة من ${sender.name}` : `رسالة جديدة في ${conversation.title}`;
   const body = conversation.type === "direct" ? preview : `${sender.name}: ${preview}`;
   // إشعار واحد لكل فترة غير مقروءة: المفتاح يتغير فقط بعد أن يقرأ المستلم المحادثة
+  // push: اسم المرسل والغرفة دائمًا، والمحتوى فقط لمن فعّل المعاينة على جهازه
+  const place = conversation.type === "direct" ? null : conversation.title;
   await notify(recipients.map((m) => ({
     user: m.user, type: "message", key: `message:${conversation._id}:${new Date(m.lastReadAt).getTime()}`,
     title, body, link: `/dashboard/messages/${conversation._id}`,
+    push: { sender: sender.name, place, room: conversation.type, preview, tag: `msg-${conversation._id}` },
   })));
   return recipients.map((m) => m.user);
 }

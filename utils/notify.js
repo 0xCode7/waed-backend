@@ -18,7 +18,8 @@ async function notify(entries, { throwOnError = false } = {}) {
     if (!list.length) return 0;
     const ids = [...new Set(list.map((entry) => String(entry.user)))];
     const active = new Set((await User.find({ _id: { $in: ids }, active: true }).select("_id").lean()).map((user) => String(user._id)));
-    const ops = list.filter((entry) => active.has(String(entry.user))).map((entry) => ({
+    const activeList = list.filter((entry) => active.has(String(entry.user)));
+    const ops = activeList.map((entry) => ({
       updateOne: {
         filter: { user: entry.user, key: entry.key },
         update: {
@@ -39,7 +40,8 @@ async function notify(entries, { throwOnError = false } = {}) {
     if (!ops.length) return 0;
     const result = await Notification.bulkWrite(ops, { ordered: false });
     // إشعار الجهاز (Web Push) للإشعارات الجديدة فعلًا فقط — في الخلفية ولا يؤخر العملية
-    const fresh = Object.keys(result.upsertedIds || {}).map((index) => ops[Number(index)].updateOne.update.$setOnInsert);
+    // نمرر الإدخال الأصلي (مع بيانات push المنظمة) — لا تُحفظ في الإشعار نفسه
+    const fresh = Object.keys(result.upsertedIds || {}).map((index) => activeList[Number(index)]);
     if (fresh.length) require("./webPush").sendForEntries(fresh).catch(() => {});
     return result.upsertedCount || 0;
   } catch (error) {

@@ -8,5 +8,6 @@ router.post("/unsubscribe", auth.protectAllowingPasswordChange, push.unsubscribe
 router.use(auth.protect);
 router.get("/config", push.config);
 router.post("/subscribe", push.subscribe);
+router.post("/preferences", push.preferences);
 
 module.exports = router;
