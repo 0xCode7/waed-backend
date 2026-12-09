@@ -7,9 +7,24 @@ const halaqaRoutes = require("./routes/halaqaRoutes");
 const reportRoutes = require("./routes/reportRoutes");
 const parentRoutes = require("./routes/parentRoutes");
 const adminRoutes = require("./routes/adminRoutes");
+const sessionRoutes = require("./routes/sessionRoutes");
+const homeworkRoutes = require("./routes/homeworkRoutes");
+const teacherRoutes = require("./routes/teacherRoutes");
+const analyticsRoutes = require("./routes/analyticsRoutes");
+const requestRoutes = require("./routes/requestRoutes");
+const notificationRoutes = require("./routes/notificationRoutes");
+const studentPortalRoutes = require("./routes/studentPortalRoutes");
 const { notFound, globalError } = require("./middlewares/errorMiddleware");
+const { securityHeaders } = require("./middlewares/securityHeaders");
+const { rejectOperatorKeys } = require("./utils/validation");
 
 const app = express();
+app.disable("x-powered-by");
+// الـAPI خلف nginx على نفس السيرفر: نثق في X-Forwarded-For من loopback فقط علشان req.ip يبقى عنوان المستخدم.
+// لازم nginx يضبط X-Forwarded-For (موثق في PHASE_00_HANDOVER.md). القيمة قابلة للتغيير من TRUST_PROXY.
+const trustProxy = process.env.TRUST_PROXY || "loopback";
+app.set("trust proxy", /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
+app.use(securityHeaders);
 // FRONTEND_URL ممكن يكون أكتر من رابط مفصولين بفاصلة
 const allowedOrigins = new Set([
   "https://waed.site",
@@ -21,7 +36,8 @@ app.use(cors({
   // الأصل غير المسموح بيترفض من غير هيدرز CORS بدل ما يرجّع 500
   origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)),
 }));
-app.use(express.json());
+app.use(express.json({ limit: "100kb" }));
+app.use(rejectOperatorKeys);
 
 app.get("/api/health", (req, res) => res.json({ success: true, message: "Waed API is running" }));
 app.use("/api/auth", authRoutes);
@@ -31,6 +47,13 @@ app.use("/api/halaqas", halaqaRoutes);
 app.use("/api/reports", reportRoutes);
 app.use("/api/parent", parentRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/sessions", sessionRoutes);
+app.use("/api/homework", homeworkRoutes);
+app.use("/api/teacher", teacherRoutes);
+app.use("/api/analytics", analyticsRoutes);
+app.use("/api/requests", requestRoutes);
+app.use("/api/notifications", notificationRoutes);
+app.use("/api/student", studentPortalRoutes);
 app.use(notFound);
 app.use(globalError);
 

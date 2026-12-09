@@ -1,8 +1,10 @@
 class AppError extends Error {
-  constructor(messsage, statusCode) {
-    super(messsage);
+  // code: معرّف ثابت اختياري للواجهة (مثل PASSWORD_CHANGE_REQUIRED)
+  constructor(message, statusCode, code) {
+    super(message);
     this.statusCode = statusCode;
     this.status = `${statusCode}`.startsWith("4") ? "fail" : "error";
+    this.code = code;
     this.isOperational = true;
 
     Error.captureStackTrace(this, this.constructor);

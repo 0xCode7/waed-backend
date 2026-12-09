@@ -5,14 +5,19 @@ const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, minlength: 3 },
   role: {
     type: String,
-    enum: ["admin", "teacher", "parent", "student"],
+    enum: ["admin", "supervisor", "teacher", "parent", "student"],
     required: true,
   },
   gender: { type: String, enum: ["male", "female"] },
   phone: { type: String, required: true, unique: true, trim: true },
-  password: { type: String, required: true, minlength: 6, select: false },
+  password: { type: String, required: true, minlength: 8, select: false },
   active: { type: Boolean, default: true },
   mustChangePassword: { type: Boolean, default: false },
+  // وقت إصدار كلمة مرور مؤقتة (إنشاء حساب أو إعادة تعيين). وجوده مع mustChangePassword
+  // يجعل تغيير كلمة المرور إلزاميًا. الحسابات القديمة بدون هذا الحقل لا تتأثر.
+  tempPasswordIssuedAt: { type: Date, default: null },
+  // رقم نسخة الجلسات: زيادته تُبطل كل access/refresh tokens السابقة
+  tokenVersion: { type: Number, default: 0 },
   refreshToken: { type: String, select: false },
 }, { timestamps: true });
 
@@ -23,6 +28,20 @@ userSchema.pre("save", async function () {
 
 userSchema.methods.comparePassword = function (password) {
   return bcrypt.compare(password, this.password);
+};
+
+// تغيير كلمة المرور إلزامي فقط للحسابات التي أصدر لها النظام كلمة مؤقتة بعد Phase 00
+userSchema.virtual("passwordChangeRequired").get(function () {
+  return Boolean(this.mustChangePassword && this.tempPasswordIssuedAt);
+});
+
+// إصدار كلمة مرور مؤقتة وإبطال الجلسات السابقة
+userSchema.methods.issueTemporaryPassword = function (password) {
+  this.password = password;
+  this.mustChangePassword = true;
+  this.tempPasswordIssuedAt = new Date();
+  this.tokenVersion = (this.tokenVersion || 0) + 1;
+  this.refreshToken = undefined;
 };
 
 module.exports = mongoose.model("User", userSchema);

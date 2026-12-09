@@ -15,6 +15,13 @@ const {
 } = require("../utils/accounts");
 
 const DEFAULT_FILE = path.join(__dirname, "../data/حلقات مركز واعد.xlsx");
+// صيغة الملف: { "<رقم صف Excel>": [{ "fullName": "...", "age": 9, "gender": "male", "allowShortName": false }] }
+const CORRECTIONS_FILE = path.join(__dirname, "../data/import-corrections.json");
+
+function loadRowCorrections(filePath = CORRECTIONS_FILE) {
+  if (!fs.existsSync(filePath)) return {};
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
 const SHOULD_IMPORT = process.argv.includes("--import");
 
 function cleanText(value) {
@@ -80,15 +87,8 @@ async function readStudents(filePath) {
   const rejected = [];
   const seen = new Map();
 
-  // تصحيحات مؤكدة للصفوف غير المنتظمة في ملف التسجيل الحالي.
-  const rowCorrections = {
-    25: [
-      { fullName: "مروان أحمد عبده السيد", age: 12, gender: "male" },
-      { fullName: "جنى أحمد عبده السيد", age: 9, gender: "female" },
-    ],
-    48: [{ fullName: "محمد علاء جمعه محمد السيد", age: 7, gender: "male" }],
-    58: [{ fullName: "كريم شعبان", age: 10, gender: "male", allowShortName: true }],
-  };
+  // تصحيحات الصفوف غير المنتظمة في ملف التسجيل تُقرأ من ملف محلي غير مرفوع (فيه أسماء طلاب حقيقية).
+  const rowCorrections = loadRowCorrections();
 
   rows.slice(1).forEach((row, index) => {
     const excelRow = index + 2;
@@ -148,13 +148,10 @@ async function importStudents(students) {
 
     if (!parent) {
       const temporaryPassword = generateTemporaryPassword();
-      parent = await User.create({
-        name: item.parentName,
-        phone: item.phone,
-        password: temporaryPassword,
-        role: "parent",
-        mustChangePassword: true,
-      });
+      parent = new User({ name: item.parentName, phone: item.phone, role: "parent" });
+      // الحسابات الجديدة من الاستيراد: تغيير كلمة المرور المؤقتة إلزامي
+      parent.issueTemporaryPassword(temporaryPassword);
+      await parent.save();
       credentials.push({ name: parent.name, phone: parent.phone, temporaryPassword });
       parentsCreated += 1;
     }

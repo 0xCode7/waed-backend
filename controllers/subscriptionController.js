@@ -4,12 +4,14 @@ const Payment = require("../models/paymentModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const { addMonths, summarizeSubscription } = require("../utils/subscriptionStatus");
+const { toParentSubscription } = require("../utils/parentView");
+const { assertObjectId } = require("../utils/validation");
 
 const STATUSES = ["active", "due", "overdue", "suspended", "expired"];
 
 const findStudentFor = async (user, studentId) => {
-  const filter = { _id: studentId };
-  if (user.role === "parent") filter.parent = user._id;
+  const filter = { _id: assertObjectId(studentId) };
+  if (user.role === "parent") Object.assign(filter, { parent: user._id, active: true });
   const student = await Student.findOne(filter);
   if (!student) throw new AppError("الطالب غير موجود أو ليس لديك صلاحية", 404);
   return student;
@@ -46,7 +48,9 @@ exports.getSubscriptions = catchAsync(async (req, res) => {
 exports.getStudentSubscription = catchAsync(async (req, res) => {
   const student = await findStudentFor(req.user, req.params.id);
   const subscription = await Subscription.findOne({ student: student._id });
-  res.json({ success: true, data: await loadSummary(subscription) });
+  const summary = await loadSummary(subscription);
+  // ولي الأمر لا يرى ملاحظات الإدارة على الاشتراك والدفعات
+  res.json({ success: true, data: req.user.role === "parent" ? toParentSubscription(summary) : summary });
 });
 
 // PUT /api/students/:id/subscription  (إدارة) — إنشاء أو تعديل
@@ -104,7 +108,7 @@ exports.recordPayment = catchAsync(async (req, res) => {
 // DELETE /api/students/:id/subscription/payments/:paymentId  (إدارة) — إلغاء دفعة مسجلة بالخطأ
 exports.deletePayment = catchAsync(async (req, res) => {
   const student = await findStudentFor(req.user, req.params.id);
-  const payment = await Payment.findOne({ _id: req.params.paymentId, student: student._id });
+  const payment = await Payment.findOne({ _id: assertObjectId(req.params.paymentId), student: student._id });
   if (!payment) throw new AppError("الدفعة غير موجودة", 404);
 
   const subscription = await Subscription.findById(payment.subscription);
