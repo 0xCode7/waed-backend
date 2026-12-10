@@ -88,6 +88,9 @@ async function unreadCount(conversationId, member) {
   return Message.countDocuments({ conversation: conversationId, createdAt: { $gt: member.lastReadAt }, sender: { $ne: member.user }, deletedAt: null });
 }
 
+const memberMuted = (member, now = Date.now()) => Boolean(member?.muteForever || (member?.mutedUntil && new Date(member.mutedUntil).getTime() > now));
+const messageCategory = (conversation) => (conversation.type === "direct" ? "directMessages" : conversation.program ? "programMessages" : "halaqaMessages");
+
 async function conversationView(conversation, member, user, { withUnread = true } = {}) {
   const base = {
     id: conversation._id,
@@ -98,6 +101,9 @@ async function conversationView(conversation, member, user, { withUnread = true 
     lastMessage: conversation.lastMessage?.at ? conversation.lastMessage : null,
     lastMessageAt: conversation.lastMessageAt,
     unread: withUnread ? await unreadCount(conversation._id, member) : 0,
+    muted: memberMuted(member),
+    mutedUntil: member?.muteForever ? null : member?.mutedUntil || null,
+    muteForever: Boolean(member?.muteForever),
   };
   if (conversation.type === "direct") {
     const other = await Member.findOne({ conversation: conversation._id, user: { $ne: user._id } }).sort({ createdAt: -1 }).populate("user", "name role").lean();
@@ -133,6 +139,20 @@ exports.unreadTotal = catchAsync(async (req, res) => {
   const members = await Member.find({ user: req.user._id, active: true }).lean();
   const counts = await Promise.all(members.map((m) => unreadCount(m.conversation, m)));
   res.json({ success: true, data: { unread: counts.reduce((a, b) => a + b, 0) } });
+});
+
+exports.muteConversation = catchAsync(async (req, res) => {
+  const { membership } = await access.accessConversation(req.user, req.params.id);
+  const duration = req.body?.duration;
+  const durations = { hour: 60, "8hours": 8 * 60, "24hours": 24 * 60, week: 7 * 24 * 60 };
+  if (![...Object.keys(durations), "forever", "off"].includes(duration)) throw new AppError("مدة الكتم غير صحيحة", 400);
+  const update = duration === "off"
+    ? { mutedUntil: null, muteForever: false }
+    : duration === "forever"
+      ? { mutedUntil: null, muteForever: true }
+      : { mutedUntil: new Date(Date.now() + durations[duration] * 60 * 1000), muteForever: false };
+  await Member.updateOne({ _id: membership._id }, update);
+  res.json({ success: true, data: { muted: duration !== "off", mutedUntil: update.mutedUntil || null, muteForever: update.muteForever } });
 });
 
 // ===== المحادثات الخاصة =====
@@ -227,6 +247,7 @@ async function notifyRecipients(conversation, message, sender) {
       sender: sender.name, place, room: conversation.type, preview,
       tag: `msg-${conversation._id}`, eventId: String(message.id),
       unread: await unreadCount(conversation._id, m),
+      category: messageCategory(conversation), suppressed: memberMuted(m),
     },
   })));
   await notify(entries);
@@ -286,7 +307,7 @@ exports.sendMessage = catchAsync(async (req, res) => {
   const full = await Message.findById(message._id).populate(MESSAGE_POPULATE).lean();
   const view = messageView(full);
   const recipients = await notifyRecipients(conversation, { id: view.id, text, attachmentKind: attachment?.kind }, req.user);
-  events.publish([...recipients, req.user._id], "message", { conversationId: conversation._id, message: view });
+  events.publish([...recipients, req.user._id], "message", { conversationId: conversation._id, message: view, category: messageCategory(conversation) });
   res.status(201).json({ success: true, data: view });
 });
 

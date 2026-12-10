@@ -423,6 +423,13 @@ describe("final release", { concurrency: false }, () => {
         assert.equal(config.json.data.publicKey, keys.publicKey);
         ok(await api("POST", "/push/subscribe", ctx.T1, { subscription }), 201);
         assert.equal((await api("POST", "/push/subscribe", ctx.T1, { subscription: { endpoint: "http://insecure.example.com/x", keys: subscription.keys } })).status, 400);
+        const secondDevice = { ...subscription, endpoint: `${subscription.endpoint}-device-2` };
+        ok(await api("POST", "/push/subscribe", ctx.T1, { subscription: secondDevice }), 201);
+        assert.equal(await PushSubscription.countDocuments({ user: ctx.t1._id }), 2, "same account supports multiple devices");
+        ok(await api("POST", "/push/unsubscribe", ctx.T1, { endpoint: secondDevice.endpoint }));
+        ok(await api("POST", "/push/subscribe", ctx.P1, { subscription }), 201);
+        assert.equal(String((await PushSubscription.findOne({ endpoint: subscription.endpoint }).lean()).user), String(ctx.p1._id), "device moves to the new account");
+        ok(await api("POST", "/push/subscribe", ctx.T1, { subscription }), 201);
         // إشعار واحد لكل فترة غير مقروءة: المعلم يقرأ الغرفة أولًا حتى يُنشأ إشعار جديد
         ok(await api("POST", `/chat/conversations/${ctx.room}/read`, ctx.T1));
         ok(await api("POST", `/chat/conversations/${ctx.room}/messages`, ctx.P1, { text: "رسالة سرية لا تظهر على شاشة القفل" }), 201);

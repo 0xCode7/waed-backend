@@ -17,6 +17,7 @@ router.get("/conversations/:id/messages", chat.listMessages);
 router.post("/conversations/:id/messages", chat.sendMessage);
 router.get("/conversations/:id/search", chat.searchMessages);
 router.post("/conversations/:id/read", chat.markRead);
+router.patch("/conversations/:id/mute", chat.muteConversation);
 // الملف يُرسل كجسم خام (بدون multipart) — الحد الأعلى العام هنا، والحد الفعلي لكل نوع في الـcontroller
 router.post("/conversations/:id/attachments", express.raw({ type: () => true, limit: "31mb" }), chat.uploadAttachment);
 router.get("/attachments/:id", chat.downloadAttachment);

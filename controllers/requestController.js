@@ -195,7 +195,7 @@ exports.createRequest = catchAsync(async (req, res) => {
   const recipients = await staffRecipients(request, student);
   await notify(recipients.map((user) => ({
     user, type: "request_new", key: `request_new:${request._id}`,
-    title: `طلب جديد #${request.number}: ${TYPE_LABELS[request.type]}`, body: subject, link: requestLink(request),
+    title: `طلب جديد #${request.number}: ${TYPE_LABELS[request.type]}`, body: subject, link: requestLink(request), push: { complaint: request.type === "complaint" },
   })));
 
   await request.populate(POPULATE);
@@ -323,14 +323,14 @@ exports.addMessage = catchAsync(async (req, res) => {
     await notify([{
       user: parentId(request), type: "request_reply", key: `request_reply:${message._id}`,
       title: next === "awaiting_parent" ? `المركز يحتاج توضيحًا منك — طلب #${request.number}` : `رد جديد على طلبك #${request.number}`,
-      body: clip(text, 250), link: requestLink(request),
+      body: clip(text, 250), link: requestLink(request), push: { complaint: request.type === "complaint" },
     }]);
   } else if (!staff) {
     const student = request.student?._id ? await Student.findById(request.student._id).select("halaqa").lean() : null;
     const recipients = await staffRecipients(request, student);
     await notify(recipients.map((recipient) => ({
       user: recipient, type: "request_parent_reply", key: `request_parent_reply:${message._id}`,
-      title: `رد من ولي الأمر على الطلب #${request.number}`, body: clip(text, 200), link: requestLink(request),
+      title: `رد من ولي الأمر على الطلب #${request.number}`, body: clip(text, 200), link: requestLink(request), push: { complaint: request.type === "complaint" },
     })));
   }
 
@@ -386,13 +386,13 @@ exports.updateRequest = catchAsync(async (req, res) => {
   if (set.status) {
     entries.push({
       user: parentId(updated), type: "request_status", key: `request_status:${updated._id}:${updated.history.length}`,
-      title: `تحديث على طلبك #${updated.number}`, body: `الحالة الآن: ${PARENT_STATUS_LABELS[set.status]}`, link: requestLink(updated),
+      title: `تحديث على طلبك #${updated.number}`, body: `الحالة الآن: ${PARENT_STATUS_LABELS[set.status]}`, link: requestLink(updated), push: { complaint: updated.type === "complaint" },
     });
   }
   if (assignee && String(assignee._id) !== String(user._id)) {
     entries.push({
       user: assignee._id, type: "request_new", key: `request_assign:${updated._id}:${updated.history.length}`,
-      title: `أُسند إليك الطلب #${updated.number}`, body: updated.subject, link: requestLink(updated),
+      title: `أُسند إليك الطلب #${updated.number}`, body: updated.subject, link: requestLink(updated), push: { complaint: updated.type === "complaint" },
     });
   }
   await notify(entries);
@@ -410,7 +410,7 @@ async function transition(req, res, { from, to, action, set, message, inc }) {
   if (!updated) throw new AppError(action === "close" ? "الطلب مغلق بالفعل" : "الطلب ليس مغلقًا", 409);
   await notify([{
     user: parentId(updated), type: "request_status", key: `request_status:${updated._id}:${updated.history.length}`,
-    title: `تحديث على طلبك #${updated.number}`, body: `الحالة الآن: ${PARENT_STATUS_LABELS[to]}`, link: requestLink(updated),
+    title: `تحديث على طلبك #${updated.number}`, body: `الحالة الآن: ${PARENT_STATUS_LABELS[to]}`, link: requestLink(updated), push: { complaint: updated.type === "complaint" },
   }]);
   res.json({ success: true, message, data: staffView(updated, req.user) });
 }

@@ -17,6 +17,8 @@ const memberSchema = new mongoose.Schema({
   removedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   // آخر قراءة: كل رسالة بعده (من غير المستخدم) غير مقروءة
   lastReadAt: { type: Date, default: () => new Date() },
+  mutedUntil: { type: Date, default: null },
+  muteForever: { type: Boolean, default: false },
 }, { timestamps: true });
 
 // عضوية نشطة واحدة فقط لكل مستخدم في كل محادثة

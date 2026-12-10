@@ -220,6 +220,36 @@ describe("messages", () => {
   });
 });
 
+describe("notification preferences, mute and badge", () => {
+  test("preferences are isolated and validated", async () => {
+    const defaults = await api("GET", "/notifications/preferences", ctx.T1);
+    assert.equal(defaults.json.data.directMessages, true);
+    const updated = await api("PATCH", "/notifications/preferences", ctx.T1, {
+      directMessages: false, halaqaMessages: true,
+      quietHours: { enabled: true, start: "22:00", end: "07:00" },
+    });
+    assert.equal(updated.json.data.directMessages, false);
+    assert.equal((await api("GET", "/notifications/preferences", ctx.P1)).json.data.directMessages, true, "other user stays unchanged");
+    assert.equal((await api("PATCH", "/notifications/preferences", ctx.T1, { homework: "no" })).status, 400);
+  });
+
+  test("mute is per conversation and user, expires, while unread and badge continue", async () => {
+    const muted = await api("PATCH", `/chat/conversations/${ctx.room1}/mute`, ctx.T1, { duration: "hour" });
+    assert.equal(muted.json.data.muted, true);
+    const teacherMember = await Member.findOne({ conversation: ctx.room1, user: ctx.t1._id }).lean();
+    const parentMember = await Member.findOne({ conversation: ctx.room1, user: ctx.p1._id }).lean();
+    assert.ok(teacherMember.mutedUntil > new Date());
+    assert.equal(parentMember.mutedUntil, null, "mute is isolated per user");
+    ok(await send(ctx.P1, ctx.room1, "رسالة داخل محادثة مكتومة"), 201);
+    assert.ok((await api("GET", "/chat/unread", ctx.T1)).json.data.unread > 0, "mute does not change unread");
+    assert.ok((await api("GET", "/notifications/badge-count", ctx.T1)).json.data.unread > 0, "badge source remains updated");
+    await Member.updateOne({ _id: teacherMember._id }, { mutedUntil: new Date(Date.now() - 1000) });
+    const list = await api("GET", "/chat/conversations", ctx.T1);
+    assert.equal(list.json.data.find((item) => item.id === String(ctx.room1)).muted, false, "expired mute clears logically");
+    assert.equal((await api("PATCH", `/chat/conversations/${ctx.room1}/mute`, ctx.T1, { duration: "off" })).json.data.muted, false);
+  });
+});
+
 describe("direct messages", () => {
   test("parent can message only his child's teacher; DM is private and idempotent", async () => {
     const contacts = await api("GET", "/chat/contacts", ctx.P1);
