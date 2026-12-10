@@ -440,6 +440,34 @@ describe("final release", { concurrency: false }, () => {
         assert.equal(shown.body, "ولي أمر أول\nأرسل رسالة جديدة في غرفة حلقة الإصدار.");
         assert.equal(shown.url, `/dashboard/messages/${ctx.room}`);
         assert.equal(shown.tag, `waed-msg-${ctx.room}`);
+        assert.match(shown.eventId, /^[a-f\d]{24}$/);
+        assert.equal(shown.unread, 1);
+
+        // كل رسالة push مستقل، حتى داخل نفس فترة عدم القراءة.
+        for (let i = 0; i < 2; i += 1) ok(await api("POST", `/chat/conversations/${ctx.room}/messages`, ctx.P1, { text: `تتابع ${i}` }), 201);
+        for (let i = 0; i < 80 && received.length < 3; i += 1) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(received.length, 3, "three sequential messages produce three pushes");
+        const firstThree = received.map((item) => open(item.body));
+        assert.equal(new Set(firstThree.map((item) => item.eventId)).size, 3, "event ids are unique");
+        assert.ok(firstThree[2].unread >= 3);
+        assert.ok(firstThree.every((item) => item.tag === `waed-msg-${ctx.room}`));
+
+        const burstKey = "push-burst-0001";
+        const burst = Array.from({ length: 10 }, (_, i) => api("POST", `/chat/conversations/${ctx.room}/messages`, ctx.P1, { text: `دفعة ${i}`, ...(i === 0 ? { clientKey: burstKey } : {}) }));
+        (await Promise.all(burst)).forEach((result) => ok(result, 201));
+        for (let i = 0; i < 120 && received.length < 13; i += 1) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(received.length, 13, "ten concurrent messages produce ten pushes");
+        assert.equal(new Set(received.map((item) => open(item.body).eventId)).size, 13);
+        const duplicate = await api("POST", `/chat/conversations/${ctx.room}/messages`, ctx.P1, { text: "دفعة 0", clientKey: burstKey });
+        assert.equal(duplicate.json.duplicate, true);
+        await new Promise((r) => setTimeout(r, 150));
+        assert.equal(received.length, 13, "retrying the same event id does not push again");
+
+        const direct = await api("POST", "/chat/direct", ctx.P1, { userId: String(ctx.t1._id) });
+        ok(direct, 201);
+        ok(await api("POST", `/chat/conversations/${direct.json.data.id}/messages`, ctx.P1, { text: "محادثة ثانية" }), 201);
+        for (let i = 0; i < 80 && received.length < 14; i += 1) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(open(received[13].body).tag, `waed-msg-${direct.json.data.id}`, "conversations keep independent tags");
         // المعاينة: لهذا الجهاز فقط، ومن صاحبه فقط
         assert.equal((await api("POST", "/push/preferences", ctx.P1, { endpoint: subscription.endpoint, preview: true })).status, 404, "not the owner");
         ok(await api("POST", "/push/preferences", ctx.T1, { endpoint: subscription.endpoint, preview: true }));
@@ -447,8 +475,8 @@ describe("final release", { concurrency: false }, () => {
         assert.equal(cfgDevice.json.data.device.preview, true);
         ok(await api("POST", `/chat/conversations/${ctx.room}/read`, ctx.T1));
         ok(await api("POST", `/chat/conversations/${ctx.room}/messages`, ctx.P1, { text: "نص المعاينة المسموح" }), 201);
-        for (let i = 0; i < 50 && received.length < 2; i += 1) await new Promise((r) => setTimeout(r, 50));
-        assert.equal(open(received[1].body).body, "ولي أمر أول · حلقة الإصدار\nنص المعاينة المسموح");
+        for (let i = 0; i < 50 && received.length < 15; i += 1) await new Promise((r) => setTimeout(r, 50));
+        assert.equal(open(received[14].body).body, "ولي أمر أول · حلقة الإصدار\nنص المعاينة المسموح");
         await new Promise((r) => setTimeout(r, 100));
         assert.ok((await PushSubscription.findOne({ endpoint: subscription.endpoint }).lean()).lastSuccessAt);
         reply = 410;
@@ -471,6 +499,7 @@ describe("final release", { concurrency: false }, () => {
       const push = require("../../utils/webPush");
       const msg = (extra, opt) => JSON.parse(push.payloadFor({ type: "message", key: "message:abc:1", link: "/dashboard/messages/abc", title: "t", body: "نص خاص", push: { sender: "أحمد محمد", preview: "نص خاص", tag: "msg-abc", ...extra } }, opt));
       assert.deepEqual(msg({ place: "حلقة الفجر", room: "halaqa" }), { title: "واعد — الرسائل", body: "أحمد محمد\nأرسل رسالة جديدة في غرفة حلقة الفجر.", url: "/dashboard/messages/abc", tag: "waed-msg-abc" });
+      assert.deepEqual(msg({ place: "حلقة الفجر", room: "halaqa", eventId: "507f1f77bcf86cd799439011", unread: 3 }), { title: "واعد — الرسائل (3)", body: "أحمد محمد\nأرسل رسالة جديدة في غرفة حلقة الفجر.", url: "/dashboard/messages/abc", tag: "waed-msg-abc", eventId: "507f1f77bcf86cd799439011", unread: 3 });
       assert.equal(msg({ place: null, room: "direct" }).body, "أحمد محمد\nأرسل لك رسالة خاصة.");
       assert.equal(msg({ place: null, room: "direct" }, { preview: true }).body, "أحمد محمد\nنص خاص");
       const hw = JSON.parse(push.payloadFor({ type: "homework_due", key: "homework_due:h1", title: "موعد واجب يوسف غدًا", body: "حفظ", link: "/dashboard/children/k1?tab=homework" }));

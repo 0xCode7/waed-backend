@@ -217,14 +217,19 @@ async function notifyRecipients(conversation, message, sender) {
   const preview = message.text ? clip(message.text, 120) : KIND_PREVIEW[message.attachmentKind] || "رسالة جديدة";
   const title = conversation.type === "direct" ? `رسالة جديدة من ${sender.name}` : `رسالة جديدة في ${conversation.title}`;
   const body = conversation.type === "direct" ? preview : `${sender.name}: ${preview}`;
-  // إشعار واحد لكل فترة غير مقروءة: المفتاح يتغير فقط بعد أن يقرأ المستلم المحادثة
-  // push: اسم المرسل والغرفة دائمًا، والمحتوى فقط لمن فعّل المعاينة على جهازه
+  // لكل رسالة event مستقل: Message ID يمنع إعادة إرسال نفس الحدث، ولا يسقط الرسائل المتتالية.
+  // tag يبقى للمحادثة كي يعرض الجهاز أحدث نشاط بدل تكديس عشرات الإشعارات.
   const place = conversation.type === "direct" ? null : conversation.title;
-  await notify(recipients.map((m) => ({
-    user: m.user, type: "message", key: `message:${conversation._id}:${new Date(m.lastReadAt).getTime()}`,
+  const entries = await Promise.all(recipients.map(async (m) => ({
+    user: m.user, type: "message", key: `message:${conversation._id}:${message.id}`,
     title, body, link: `/dashboard/messages/${conversation._id}`,
-    push: { sender: sender.name, place, room: conversation.type, preview, tag: `msg-${conversation._id}` },
+    push: {
+      sender: sender.name, place, room: conversation.type, preview,
+      tag: `msg-${conversation._id}`, eventId: String(message.id),
+      unread: await unreadCount(conversation._id, m),
+    },
   })));
+  await notify(entries);
   return recipients.map((m) => m.user);
 }
 
@@ -280,7 +285,7 @@ exports.sendMessage = catchAsync(async (req, res) => {
   await Member.updateOne({ conversation: conversation._id, user: req.user._id, active: true }, { lastReadAt: message.createdAt });
   const full = await Message.findById(message._id).populate(MESSAGE_POPULATE).lean();
   const view = messageView(full);
-  const recipients = await notifyRecipients(conversation, { text, attachmentKind: attachment?.kind }, req.user);
+  const recipients = await notifyRecipients(conversation, { id: view.id, text, attachmentKind: attachment?.kind }, req.user);
   events.publish([...recipients, req.user._id], "message", { conversationId: conversation._id, message: view });
   res.status(201).json({ success: true, data: view });
 });
