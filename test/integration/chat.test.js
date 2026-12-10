@@ -152,21 +152,21 @@ describe("halaqa rooms", () => {
 });
 
 describe("messages", () => {
-  test("send, unread counts, no duplicate notifications, read resets", async () => {
+  test("send, unread counts, one event per message, read resets", async () => {
     const m1 = await send(ctx.P1, ctx.room1, "السلام عليكم، هل الحلقة غدًا في موعدها؟");
     ok(m1, 201);
     ctx.m1 = m1.json.data.id;
     const unread = await api("GET", "/chat/unread", ctx.T1);
     assert.equal(unread.json.data.unread, 1);
     ok(await send(ctx.P1, ctx.room1, "رسالة ثانية"), 201);
-    assert.equal(await Notification.countDocuments({ user: ctx.t1._id, type: "message" }), 1, "one notification per unread streak");
+    assert.equal(await Notification.countDocuments({ user: ctx.t1._id, type: "message" }), 2, "each message is an independent event");
     assert.equal(await Notification.countDocuments({ user: ctx.p1._id, type: "message" }), 0, "sender not notified");
     assert.equal(await Notification.countDocuments({ user: ctx.p4._id }), 0, "suspended account never notified");
     ok(await api("POST", `/chat/conversations/${ctx.room1}/read`, ctx.T1));
     assert.equal((await api("GET", "/chat/unread", ctx.T1)).json.data.unread, 0);
     assert.equal(await Notification.countDocuments({ user: ctx.t1._id, type: "message", readAt: null }), 0);
     ok(await send(ctx.P3, ctx.room1, "وعليكم السلام"), 201);
-    assert.equal(await Notification.countDocuments({ user: ctx.t1._id, type: "message" }), 2, "new streak after reading");
+    assert.equal(await Notification.countDocuments({ user: ctx.t1._id, type: "message" }), 3, "new event after reading");
   });
 
   test("sender cannot be spoofed and clientKey prevents duplicates", async () => {

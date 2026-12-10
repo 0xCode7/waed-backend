@@ -51,11 +51,12 @@ function payloadFor(entry, { preview = false } = {}) {
     body = preview ? clip([entry.title, entry.body].filter(Boolean).join("\n"), 180) : generic;
   }
   return JSON.stringify({
-    title: `واعد — ${category}`,
+    title: `واعد — ${category}${entry.type === "message" && meta.unread > 1 ? ` (${meta.unread})` : ""}`,
     body,
     url: safeLink(entry.link),
     // نفس المحادثة/النوع يستبدل الإشعار السابق بدل تكديسه
     tag: meta.tag ? `waed-${meta.tag}` : `waed-${String(entry.key || entry.type).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 60)}`,
+    ...(meta.eventId ? { eventId: String(meta.eventId), unread: Math.max(1, Number(meta.unread) || 1) } : {}),
   });
 }
 
@@ -69,7 +70,12 @@ async function sendForEntries(entries) {
   let removed = 0;
   await Promise.all(subs.map(async (sub) => {
     try {
-      await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payloadFor(byUser.get(String(sub.user)), { preview: sub.preview }), { TTL: 24 * 3600, urgency: "normal", timeout: 10000 });
+      const entry = byUser.get(String(sub.user));
+      await webpush.sendNotification(
+        { endpoint: sub.endpoint, keys: sub.keys },
+        payloadFor(entry, { preview: sub.preview }),
+        { TTL: 24 * 3600, urgency: entry.type === "message" ? "high" : "normal", timeout: 10000 },
+      );
       sent += 1;
       await PushSubscription.updateOne({ _id: sub._id }, { lastSuccessAt: new Date(), failures: 0 });
     } catch (error) {
