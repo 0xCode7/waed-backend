@@ -12,6 +12,8 @@ const { entriesFor } = require("../utils/reminders");
 const { notify, homeworkText } = require("../utils/notify");
 const { today, addDays } = require("../utils/dates");
 const audit = require("../utils/audit");
+const NotificationPreference = require("../models/notificationPreferenceModel");
+const preference = require("../utils/notificationPreferences");
 
 const view = (item) => ({
   id: item._id, type: item.type, title: item.title, body: item.body || null, link: item.link || null,
@@ -53,6 +55,33 @@ exports.listNotifications = catchAsync(async (req, res) => {
 exports.unreadCount = catchAsync(async (req, res) => {
   await ensureDueReminders(req.user);
   res.json({ success: true, data: { unread: await Notification.countDocuments({ user: req.user._id, readAt: null }) } });
+});
+
+exports.badgeCount = catchAsync(async (req, res) => {
+  res.json({ success: true, data: { unread: await Notification.countDocuments({ user: req.user._id, readAt: null }) } });
+});
+
+exports.getPreferences = catchAsync(async (req, res) => {
+  const current = await NotificationPreference.findOne({ user: req.user._id }).lean();
+  res.json({ success: true, data: preference.view(current) });
+});
+
+exports.updatePreferences = catchAsync(async (req, res) => {
+  const body = req.body || {};
+  const update = {};
+  for (const key of preference.KEYS) {
+    if (body[key] !== undefined) {
+      if (typeof body[key] !== "boolean") throw new AppError("قيمة إعداد الإشعارات غير صحيحة", 400);
+      update[key] = body[key];
+    }
+  }
+  if (body.quietHours !== undefined) {
+    const quiet = body.quietHours;
+    if (!quiet || typeof quiet.enabled !== "boolean" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(quiet.start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(quiet.end)) throw new AppError("ساعات الهدوء غير صحيحة", 400);
+    update.quietHours = quiet;
+  }
+  const saved = await NotificationPreference.findOneAndUpdate({ user: req.user._id }, { $set: update, $setOnInsert: { user: req.user._id } }, { upsert: true, returnDocument: "after", runValidators: true }).lean();
+  res.json({ success: true, data: preference.view(saved) });
 });
 
 // PATCH /api/notifications/:id/read

@@ -42,7 +42,8 @@ async function notify(entries, { throwOnError = false } = {}) {
     // إشعار الجهاز (Web Push) للإشعارات الجديدة فعلًا فقط — في الخلفية ولا يؤخر العملية
     // نمرر الإدخال الأصلي (مع بيانات push المنظمة) — لا تُحفظ في الإشعار نفسه
     const fresh = Object.keys(result.upsertedIds || {}).map((index) => activeList[Number(index)]);
-    if (fresh.length) require("./webPush").sendForEntries(fresh).catch(() => {});
+    const pushable = fresh.filter((entry) => !entry.push?.suppressed);
+    if (pushable.length) require("./webPush").sendForEntries(pushable).catch(() => {});
     return result.upsertedCount || 0;
   } catch (error) {
     console.error("[notify] failed:", error.message);

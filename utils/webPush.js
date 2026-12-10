@@ -1,7 +1,10 @@
 // Web Push (VAPID). مفعّل فقط عند ضبط VAPID_PUBLIC_KEY و VAPID_PRIVATE_KEY و VAPID_SUBJECT.
 // المحتوى عام دائمًا (لا نص رسائل أو أسماء أطفال على شاشة القفل)، والتفاصيل داخل المنصة بعد الفتح.
 const webpush = require("web-push");
+const mongoose = require("mongoose");
 const PushSubscription = require("../models/pushSubscriptionModel");
+const Notification = require("../models/notificationModel");
+const preferences = require("./notificationPreferences");
 
 // عنوان كل نوع ووصف افتراضي آمن لشاشة القفل (بدون أسماء طلاب أو محتوى)
 const CATEGORY = {
@@ -39,7 +42,7 @@ function configured() {
 const publicKey = () => (configured() ? process.env.VAPID_PUBLIC_KEY : null);
 
 // نص الإشعار: "واعد — <النوع>" + اسم المرسل والغرفة للرسائل. المحتوى فقط عند تفعيل المعاينة على الجهاز.
-function payloadFor(entry, { preview = false } = {}) {
+function payloadFor(entry, { preview = false, badge } = {}) {
   const [category, generic] = CATEGORY[entry.type] || ["إشعار", "لديك إشعار جديد."];
   const meta = entry.push || {};
   let body;
@@ -57,6 +60,7 @@ function payloadFor(entry, { preview = false } = {}) {
     // نفس المحادثة/النوع يستبدل الإشعار السابق بدل تكديسه
     tag: meta.tag ? `waed-${meta.tag}` : `waed-${String(entry.key || entry.type).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 60)}`,
     ...(meta.eventId ? { eventId: String(meta.eventId), unread: Math.max(1, Number(meta.unread) || 1) } : {}),
+    ...(Number.isInteger(badge) ? { badgeCount: Math.max(0, badge) } : {}),
   });
 }
 
@@ -65,15 +69,22 @@ async function sendForEntries(entries) {
   if (!configured() || !entries.length) return { sent: 0, removed: 0 };
   const byUser = new Map();
   entries.forEach((entry) => byUser.set(String(entry.user), entry)); // إشعار push واحد لكل مستخدم في الدفعة
-  const subs = await PushSubscription.find({ user: { $in: [...byUser.keys()] } }).lean();
+  const userIds = [...byUser.keys()];
+  const [subs, preferenceMap, badgeRows] = await Promise.all([
+    PushSubscription.find({ user: { $in: userIds } }).lean(),
+    preferences.forUsers(userIds),
+    Notification.aggregate([{ $match: { user: { $in: userIds.map((id) => new mongoose.Types.ObjectId(id)) }, readAt: null } }, { $group: { _id: "$user", count: { $sum: 1 } } }]),
+  ]);
+  const badges = new Map(badgeRows.map((row) => [String(row._id), row.count]));
   let sent = 0;
   let removed = 0;
   await Promise.all(subs.map(async (sub) => {
     try {
       const entry = byUser.get(String(sub.user));
+      if (!preferences.allows(preferenceMap.get(String(sub.user)), entry)) return;
       await webpush.sendNotification(
         { endpoint: sub.endpoint, keys: sub.keys },
-        payloadFor(entry, { preview: sub.preview }),
+        payloadFor(entry, { preview: sub.preview, badge: badges.get(String(sub.user)) || 0 }),
         { TTL: 24 * 3600, urgency: entry.type === "message" ? "high" : "normal", timeout: 10000 },
       );
       sent += 1;
