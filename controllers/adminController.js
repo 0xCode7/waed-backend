@@ -6,7 +6,8 @@ const FollowUp = require("../models/studentFollowUpModel");
 const Subscription = require("../models/subscriptionModel");
 const catchAsync = require("../utils/catchAsync");
 const { summarizeAttendance } = require("../utils/progress");
-const { computeStatus, computeDueAmount } = require("../utils/subscriptionStatus");
+const { summarizeSubscription } = require("../utils/subscriptionStatus");
+const { ledgersFor } = require("../utils/financeLedger");
 const AuditLog = require("../models/auditLogModel");
 const ParentRequest = require("../models/requestModel");
 const AppError = require("../utils/appError");
@@ -75,12 +76,14 @@ exports.getOverview = catchAsync(async (req, res) => {
   const activeSet = new Set(activeStudentIds.map(String));
   const subscriptionCounts = { active: 0, due: 0, overdue: 0, suspended: 0, expired: 0 };
   let totalDue = 0;
-  subscriptions
-    .filter((item) => activeSet.has(String(item.student)))
-    .forEach((item) => {
-      subscriptionCounts[computeStatus(item, now)] += 1;
-      totalDue += computeDueAmount(item, now);
-    });
+  const activeSubs = subscriptions.filter((item) => activeSet.has(String(item.student)));
+  const ledgers = await ledgersFor(activeSubs.map((item) => item.student));
+  activeSubs.forEach((item) => {
+    // المستحق من الدفتر المالي متى وُجدت مستحقات، وإلا التقدير من موعد التجديد
+    const summary = summarizeSubscription(item, [], now, ledgers.get(String(item.student)));
+    subscriptionCounts[summary.status] += 1;
+    totalDue = Math.round((totalDue + summary.dueAmount) * 100) / 100;
+  });
   const withoutSubscription = activeSet.size - subscriptions.filter((item) => activeSet.has(String(item.student))).length;
 
   const staleHalaqas = halaqaRows.filter((item) => item.needsFollowUp);

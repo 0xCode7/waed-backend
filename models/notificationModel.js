@@ -5,6 +5,7 @@ const NOTIFICATION_TYPES = [
   "followup", "absence", "homework", "homework_due",
   "request_new", "request_reply", "request_parent_reply", "request_status",
   "announcement", "account", "program", "message",
+  "join_request", "award", "initiative", "finance",
 ];
 
 const notificationSchema = new mongoose.Schema({

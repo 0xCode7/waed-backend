@@ -1,11 +1,12 @@
 // تنظيف آمن لمجلد المرفقات:
 //  1) مرفقات رُفعت ولم تُرسل خلال UNSENT_HOURS (ليست قيد الفحص) → يُحذف الملف ويُعلّم السجل purgedAt (السجل يبقى)
-//  2) ملفات يتيمة على القرص بلا أي سجل Attachment وأقدم من ORPHAN_HOURS → تُحذف
+//  2) ملفات يتيمة على القرص بلا أي سجل (utils/storageOwners) وأقدم من ORPHAN_HOURS → تُحذف
 //  3) ملفات مؤقتة .tmp-* من رفع غير مكتمل أقدم من TEMP_MINUTES → تُحذف
 // قبل أي حذف: تحقق مزدوج من عدم وجود رسالة تشير للمرفق. dry-run يرجع الخطة فقط.
 const Attachment = require("../models/attachmentModel");
 const Message = require("../models/messageModel");
 const storage = require("./chatStorage");
+const { knownKeys, isKnown } = require("./storageOwners");
 
 const hours = (name, fallback) => (Number(process.env[name]) > 0 ? Number(process.env[name]) : fallback);
 const config = () => ({
@@ -27,7 +28,8 @@ async function plan(now = Date.now()) {
 
   const files = await storage.listFiles();
   const keys = files.filter((f) => f.key).map((f) => f.key);
-  const known = new Set((await Attachment.find({ storageKey: { $in: keys } }).select("storageKey").lean()).map((a) => a.storageKey));
+  // يتيم = لا يشير إليه أي موديل يخزن ملفات (المحادثات، الموقع العام، المبادرات)
+  const known = await knownKeys(keys);
   const orphans = files.filter((f) => f.key && !known.has(f.key) && f.mtimeMs < now - cfg.orphanHours * 3600 * 1000);
   const temps = files.filter((f) => f.temp && f.mtimeMs < now - cfg.tempMinutes * 60 * 1000);
   return { config: cfg, unsent: unsentSafe, skippedReferenced: unsent.length - unsentSafe.length, orphans, temps };
@@ -55,7 +57,7 @@ async function run({ apply = false, now = Date.now() } = {}) {
     summary.removed += 1;
   }
   for (const file of [...p.orphans, ...p.temps]) {
-    if (file.key && (await Attachment.exists({ storageKey: file.key }))) continue;
+    if (file.key && (await isKnown(file.key))) continue;
     await storage.removePath(file.path).catch(() => {});
     summary.removed += 1;
   }

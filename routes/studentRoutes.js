@@ -19,11 +19,12 @@ router.route("/:id/account")
   .post(auth.allowTo("admin"), studentAccount.issueAccount)
   .patch(auth.allowTo("admin"), studentAccount.setAccountStatus);
 router.patch("/:id/progress", auth.allowTo("admin", "teacher"), students.updateProgress);
+// الماليات: الإدارة أو صلاحية finance (التحقق في الـcontroller)، وولي الأمر يقرأ اشتراك ابنه فقط
 router.route("/:id/subscription")
-  .get(auth.allowTo("admin", "parent"), subscriptions.getStudentSubscription)
-  .put(auth.allowTo("admin"), subscriptions.upsertStudentSubscription);
-router.post("/:id/subscription/payments", auth.allowTo("admin"), subscriptions.recordPayment);
-router.delete("/:id/subscription/payments/:paymentId", auth.allowTo("admin"), subscriptions.deletePayment);
+  .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), subscriptions.getStudentSubscription)
+  .put(auth.allowPermission("finance"), subscriptions.upsertStudentSubscription);
+router.post("/:id/subscription/payments", auth.allowPermission("finance"), subscriptions.recordPayment);
+router.delete("/:id/subscription/payments/:paymentId", auth.allowPermission("finance"), subscriptions.deletePayment);
 router.route("/:id")
   .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getStudent)
   .patch(auth.allowTo("admin"), students.updateStudent);

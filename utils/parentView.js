@@ -8,6 +8,9 @@ const PARENT_FOLLOW_UP_FIELDS = [
   // Phase 01 (منظم)
   "memorization",
   "review",
+  "farReview",
+  // أخطاء الحفظ/التجويد المرتبطة بالآيات (تغذية راجعة تعليمية موجهة للطالب وولي الأمر)
+  "mistakeLog",
   "overallGrade",
   "parentNote",
   // حقول قديمة

@@ -1,0 +1,20 @@
+const express = require("express");
+const auth = require("../controllers/authController");
+const site = require("../controllers/siteController");
+
+const router = express.Router();
+const manage = [auth.protect, auth.allowPermission("site_content")];
+
+// عام (بدون تسجيل دخول)
+router.get("/public", site.getPublic);
+router.get("/media/:id", site.getMedia);
+router.post("/join-requests", site.createJoinRequest);
+
+// إدارة المحتوى وطلبات الانضمام (الإدارة أو صلاحية site_content)
+router.route("/content").get(...manage, site.getContent).put(...manage, site.updateContent);
+router.post("/media", ...manage, express.raw({ type: () => true, limit: "4mb" }), site.uploadMedia);
+router.get("/media/:id/preview", ...manage, site.previewMedia);
+router.get("/join-requests", ...manage, site.listJoinRequests);
+router.patch("/join-requests/:id", ...manage, site.updateJoinRequest);
+
+module.exports = router;

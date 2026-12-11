@@ -98,6 +98,15 @@ exports.allowTo = (...roles) => (req, res, next) => {
   next();
 };
 
+// الإدارة، أو مستخدم من الأدوار المحددة يملك الصلاحية المحددة (مثل finance / student_affairs)
+const hasPermission = (user, permission) => user.role === "admin"
+  || (["teacher", "supervisor"].includes(user.role) && (user.permissions || []).includes(permission));
+exports.hasPermission = hasPermission;
+exports.allowPermission = (permission) => (req, res, next) => {
+  if (!hasPermission(req.user, permission)) return next(new AppError("ليس لديك صلاحية", 403));
+  next();
+};
+
 exports.me = (req, res) => res.json({ success: true, data: publicUser(req.user) });
 
 // PATCH /api/auth/me { name } — تعديل الاسم فقط. رقم الهاتف (وسيلة الدخول) والدور والعلاقات الأسرية

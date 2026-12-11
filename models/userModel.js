@@ -1,6 +1,10 @@
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 
+// صلاحيات محددة إضافية لحسابات الطاقم (المعلم/المشرف) دون منحهم صلاحيات الإدارة الكاملة.
+// الإدارة تملك كل الصلاحيات ضمنيًا.
+const PERMISSIONS = ["finance", "student_affairs", "site_content"];
+
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, minlength: 3 },
   role: {
@@ -19,6 +23,7 @@ const userSchema = new mongoose.Schema({
   // رقم نسخة الجلسات: زيادته تُبطل كل access/refresh tokens السابقة
   tokenVersion: { type: Number, default: 0 },
   refreshToken: { type: String, select: false },
+  permissions: { type: [{ type: String, enum: PERMISSIONS }], default: undefined },
 }, { timestamps: true });
 
 userSchema.pre("save", async function () {
@@ -45,3 +50,4 @@ userSchema.methods.issueTemporaryPassword = function (password) {
 };
 
 module.exports = mongoose.model("User", userSchema);
+module.exports.PERMISSIONS = PERMISSIONS;
