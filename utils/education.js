@@ -1,6 +1,7 @@
 // التحقق من بيانات المتابعة التعليمية وحسابات التقارير (دوال نقية قابلة للاختبار)
 const AppError = require("./appError");
 const { ayahCount, portionAyahs, formatPortion } = require("./quran");
+const { portionPages } = require("./quranPages");
 const { dayOf } = require("./dates");
 
 const ATTENDANCE = ["present", "late", "absent", "excused"];
@@ -49,6 +50,26 @@ function parsePortion(value, { graded = false, label = "المقطع" } = {}) {
   return portion;
 }
 
+// أخطاء مرتبطة بآيات: [{ kind: hifz|tajweed, part, surah, ayah, note }] — حد أقصى 50
+const MISTAKE_KINDS = ["hifz", "tajweed"];
+const MISTAKE_PARTS = ["memorization", "review", "farReview"];
+function parseMistakeLog(value) {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length > 50) throw new AppError("قائمة الأخطاء غير صحيحة", 400);
+  if (!value.length) return null;
+  return value.map((item) => {
+    const surah = Number(item?.surah);
+    const ayah = Number(item?.ayah);
+    if (!MISTAKE_KINDS.includes(item?.kind)) throw new AppError("نوع الخطأ غير صحيح", 400);
+    if (!isInt(surah) || surah < 1 || surah > 114 || !isInt(ayah) || ayah < 1 || ayah > ayahCount(surah)) throw new AppError("آية الخطأ غير صحيحة", 400);
+    const part = item.part === undefined ? "memorization" : item.part;
+    if (!MISTAKE_PARTS.includes(part)) throw new AppError("موضع الخطأ غير صحيح", 400);
+    const note = parseNote(item.note, 120, "ملاحظة الخطأ");
+    return { kind: item.kind, part, surah, ayah, ...(note ? { note } : {}) };
+  });
+}
+
 function parseNote(value, max, label) {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -70,6 +91,11 @@ function summarizeRecords(records) {
   let reviewAyahs = 0;
   let memorizationSessions = 0;
   let reviewSessions = 0;
+  let farReviewAyahs = 0;
+  let farReviewSessions = 0;
+  let memorizationPages = 0;
+  let reviewPages = 0;
+  const loggedMistakes = { hifz: 0, tajweed: 0 };
   let gradeTotal = 0;
   let gradeCount = 0;
   let mistakes = 0;
@@ -83,14 +109,22 @@ function summarizeRecords(records) {
       memorizationSessions += 1;
       surahs.add(record.memorization.surah);
     }
+    if (record.memorization?.surah) memorizationPages += portionPages(record.memorization).count;
     if (record.review?.surah) {
       reviewAyahs += portionAyahs(record.review);
       reviewSessions += 1;
+      reviewPages += portionPages(record.review).count;
     }
-    [record.memorization?.grade, record.review?.grade].forEach((grade) => {
+    if (record.farReview?.surah) {
+      farReviewAyahs += portionAyahs(record.farReview);
+      farReviewSessions += 1;
+      reviewPages += portionPages(record.farReview).count;
+    }
+    (record.mistakeLog || []).forEach((item) => { if (loggedMistakes[item.kind] !== undefined) loggedMistakes[item.kind] += 1; });
+    [record.memorization?.grade, record.review?.grade, record.farReview?.grade].forEach((grade) => {
       if (GRADE_SCORE[grade]) { gradeTotal += GRADE_SCORE[grade]; gradeCount += 1; }
     });
-    [record.memorization?.mistakes, record.review?.mistakes].forEach((value) => {
+    [record.memorization?.mistakes, record.review?.mistakes, record.farReview?.mistakes].forEach((value) => {
       if (isInt(value)) { mistakes += value; mistakesCount += 1; }
     });
   });
@@ -99,8 +133,10 @@ function summarizeRecords(records) {
   return {
     recordedSessions: recorded,
     attendance: { ...attendance, recorded, percent: percent(attendance.present + attendance.late, recorded) },
-    memorization: { ayahs: memorizationAyahs, sessions: memorizationSessions, surahs: surahs.size },
-    review: { ayahs: reviewAyahs, sessions: reviewSessions },
+    memorization: { ayahs: memorizationAyahs, sessions: memorizationSessions, surahs: surahs.size, pages: memorizationPages },
+    review: { ayahs: reviewAyahs, sessions: reviewSessions, pages: reviewPages },
+    farReview: { ayahs: farReviewAyahs, sessions: farReviewSessions },
+    loggedMistakes,
     // متوسط التقييم من 4 (null لو لا توجد تقييمات)
     averageGrade: gradeCount ? Math.round((gradeTotal / gradeCount) * 10) / 10 : null,
     gradedRecitations: gradeCount,
@@ -129,6 +165,8 @@ module.exports = {
   parseGrade,
   parsePortion,
   parseNote,
+  parseMistakeLog,
+  GRADE_SCORE,
   sessionDay,
   summarizeRecords,
   summarizeHomework,

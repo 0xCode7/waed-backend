@@ -6,6 +6,7 @@ const Homework = require("../models/homeworkModel");
 const catchAsync = require("../utils/catchAsync");
 const { summarizeAttendance, summarizeProgress } = require("../utils/progress");
 const { summarizeSubscription } = require("../utils/subscriptionStatus");
+const { ledgersFor } = require("../utils/financeLedger");
 const { toParentFollowUp, toParentSubscription, toParentHomework } = require("../utils/parentView");
 const { summarizeRecords, sessionDay } = require("../utils/education");
 const { today, addDays } = require("../utils/dates");
@@ -80,6 +81,7 @@ exports.getDashboard = catchAsync(async (req, res) => {
 
   const now = new Date();
   const todayDay = today();
+  const ledgers = await ledgersFor(studentIds);
   const children = students.map((student) => {
     const key = String(student._id);
     const records = (followUpsByStudent.get(key) || [])
@@ -124,7 +126,7 @@ exports.getDashboard = catchAsync(async (req, res) => {
         upcoming: [],
         announcements: [],
         payments: toParentSubscription(
-          summarizeSubscription(subscriptionByStudent.get(key), paymentsByStudent.get(key), now),
+          summarizeSubscription(subscriptionByStudent.get(key), paymentsByStudent.get(key), now, ledgers.get(key)),
         ),
       },
     };

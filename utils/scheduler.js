@@ -5,6 +5,7 @@ const { runLocked } = require("./jobs");
 const reminders = require("./reminders");
 const scanner = require("./attachmentScan");
 const cleanup = require("./uploadCleanup");
+const initiativeMedia = require("./initiativeMedia");
 const { today } = require("./dates");
 
 const MAX_DAILY_ATTEMPTS = 3;
@@ -50,6 +51,18 @@ const JOBS = [
         return { ...summary, plan: undefined };
       }, { day, attempt: state.attempt, ttlMs: 30 * 60 * 1000 });
     },
+  },
+  {
+    // وسائط إثبات المبادرات: إعادة فحص ما لم يكتمل فحصه
+    name: "initiative-media-rescan",
+    everyMs: 15 * 60 * 1000,
+    run: async () => runLocked("initiative-media-rescan", async () => ({ result: await initiativeMedia.rescanPending() }), { ttlMs: 10 * 60 * 1000 }),
+  },
+  {
+    // حذف وسائط الإثبات بعد مدة الاحتفاظ (السجلات تبقى)
+    name: "initiative-media-retention",
+    everyMs: 6 * 60 * 60 * 1000,
+    run: async () => runLocked("initiative-media-retention", async () => ({ result: await initiativeMedia.purgeExpiredMedia() }), { ttlMs: 30 * 60 * 1000 }),
   },
 ];
 

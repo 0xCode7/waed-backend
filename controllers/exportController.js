@@ -11,7 +11,11 @@ const { assertObjectId } = require("../utils/validation");
 const { toParentFollowUp, toParentHomework } = require("../utils/parentView");
 const { summarizeRecords, GRADE_LABELS, ATTENDANCE_LABELS } = require("../utils/education");
 const { formatPortion } = require("../utils/quran");
-const { today, addDays, parsePeriod } = require("../utils/dates");
+const { today, addDays, parsePeriod, assertDay } = require("../utils/dates");
+const { portionPages } = require("../utils/quranPages");
+const { surahName } = require("../utils/quran");
+
+const MISTAKE_KIND_LABELS = { hifz: "حفظ", tajweed: "تجويد" };
 const { studentRecords, studentInScope } = require("./educationController");
 
 const HOMEWORK_TYPE_LABELS = { memorization: "حفظ", review: "مراجعة", other: "واجب" };
@@ -19,6 +23,11 @@ const HOMEWORK_STATUS_LABELS = { pending: "لم يُتابع بعد", done: "أ�
 
 function periodOf(query) {
   const todayDay = today();
+  // تقرير الجلسة اليومي: يوم واحد (الافتراضي اليوم)
+  if (query.period === "day") {
+    const day = query.day === undefined ? todayDay : assertDay(query.day, "اليوم غير صحيح");
+    return { from: day, to: day, kind: "day" };
+  }
   if (query.from || query.to) return { ...parsePeriod(query), kind: "custom" };
   if (query.period === "week") return { from: addDays(todayDay, -6), to: todayDay, kind: "week" };
   if (query.period === "3months") return { from: addDays(todayDay, -89), to: todayDay, kind: "3months" };
@@ -63,13 +72,22 @@ exports.studentReport = catchAsync(async (req, res) => {
   const showParentNote = req.user.role !== "student";
   const sessions = items.slice().reverse().map((record) => {
     const view = toParentFollowUp(record) || {};
-    const portion = (p) => (p?.surah ? { text: formatPortion(p), grade: GRADE_LABELS[p.grade] || null, mistakes: Number.isInteger(p.mistakes) ? p.mistakes : null } : null);
+    const portion = (p) => {
+      if (!p?.surah) return null;
+      const pages = portionPages(p);
+      return {
+        text: formatPortion(p), grade: GRADE_LABELS[p.grade] || null, mistakes: Number.isInteger(p.mistakes) ? p.mistakes : null,
+        pages: pages.from === pages.to ? `ص ${pages.from}` : `ص ${pages.from}–${pages.to}`,
+      };
+    };
     return {
       day: record.session.day,
       halaqa: record.halaqaDoc?.[0]?.name || null,
       attendance: ATTENDANCE_LABELS[view.attendance] || null,
       memorization: portion(view.memorization),
       review: portion(view.review),
+      farReview: portion(view.farReview),
+      mistakes: (view.mistakeLog || []).map((m) => ({ kind: MISTAKE_KIND_LABELS[m.kind], ayah: `${surahName(m.surah)} ${m.ayah}`, note: m.note || null })),
       overallGrade: GRADE_LABELS[view.overallGrade] || null,
       note: showParentNote ? view.parentNote || null : null,
     };
@@ -103,8 +121,14 @@ exports.studentReport = catchAsync(async (req, res) => {
       summary: {
         sessions: items.length,
         attendance: summary.attendance,
-        memorization: { ayahs: summary.memorization.ayahs, sessions: summary.memorization.sessions, surahs: summary.memorization.surahs },
-        review: { ayahs: summary.review.ayahs, sessions: summary.review.sessions },
+        memorization: { ayahs: summary.memorization.ayahs, sessions: summary.memorization.sessions, surahs: summary.memorization.surahs, pages: summary.memorization.pages },
+        review: { ayahs: summary.review.ayahs, sessions: summary.review.sessions, pages: summary.review.pages },
+        farReview: { ayahs: summary.farReview.ayahs, sessions: summary.farReview.sessions },
+        // مؤشرات من البيانات المسجلة فعلًا فقط (null = لا توجد بيانات كافية)
+        averageGrade: summary.averageGrade,
+        averageGradeLabel: summary.averageGrade === null ? null : summary.averageGrade >= 3.5 ? "ممتاز" : summary.averageGrade >= 2.5 ? "جيد جدًا" : summary.averageGrade >= 1.5 ? "جيد" : "يحتاج متابعة",
+        gradedRecitations: summary.gradedRecitations,
+        loggedMistakes: summary.loggedMistakes,
         homework: { total: homeworkRows.length, done: homeworkRows.filter((h) => h.status === "أنجزه").length },
       },
       sessions,

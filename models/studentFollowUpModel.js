@@ -13,8 +13,22 @@ const studentFollowUpSchema = new mongoose.Schema({
   // ===== Phase 01 (منظم) =====
   // الحفظ الجديد الذي سمّعه الطالب في الجلسة
   memorization: { type: gradedPortionSchema, default: undefined },
-  // المراجعة التي سمّعها الطالب
+  // المراجعة القريبة التي سمّعها الطالب (الحقل الأصلي review للتوافق)
   review: { type: gradedPortionSchema, default: undefined },
+  // المراجعة البعيدة (اختيارية)
+  farReview: { type: gradedPortionSchema, default: undefined },
+  // أخطاء مرتبطة بآية محددة (حفظ/تجويد) — يُسجلها المعلم من المصحف أثناء التسميع (اختيارية)
+  mistakeLog: {
+    type: [{
+      _id: false,
+      kind: { type: String, enum: ["hifz", "tajweed"], required: true },
+      part: { type: String, enum: ["memorization", "review", "farReview"], default: "memorization" },
+      surah: { type: Number, min: 1, max: 114, required: true },
+      ayah: { type: Number, min: 1, max: 286, required: true },
+      note: { type: String, trim: true, maxlength: 120 },
+    }],
+    default: undefined,
+  },
   // التقييم العام (الالتزام والأداء في الجلسة)
   overallGrade: { type: String, enum: GRADES },
   // ملاحظة موجهة لولي الأمر — تظهر له بعد إنهاء الجلسة

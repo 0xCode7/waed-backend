@@ -257,6 +257,8 @@ const staffRecord = (item) => ({
   attendance: item.attendance,
   memorization: item.memorization || null,
   review: item.review || null,
+  farReview: item.farReview || null,
+  mistakeLog: item.mistakeLog || [],
   overallGrade: item.overallGrade || null,
   parentNote: item.parentNote || null,
   teacherNotes: item.teacherNotes || null,

@@ -61,6 +61,8 @@ function followUpText(record) {
   const review = formatPortion(record.review);
   if (memorization) parts.push(`حفظ: ${memorization}`);
   if (review) parts.push(`مراجعة: ${review}`);
+  const farReview = formatPortion(record.farReview);
+  if (farReview) parts.push(`مراجعة بعيدة: ${farReview}`);
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -75,7 +77,7 @@ async function notifySessionCompleted(session) {
     const sessionId = String(session._id);
     const day = session.day;
     const [records, homework] = await Promise.all([
-      FollowUp.find({ report: session._id }).select("student attendance memorization review").lean(),
+      FollowUp.find({ report: session._id }).select("student attendance memorization review farReview").lean(),
       Homework.find({ session: session._id }).select("student type portion description dueDay").lean(),
     ]);
     const studentIds = [...new Set([...records, ...homework].map((item) => String(item.student)))];

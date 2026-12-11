@@ -146,7 +146,7 @@ exports.createUser = catchAsync(async (req, res) => {
 });
 
 exports.updateUser = catchAsync(async (req, res) => {
-  const allowed = ["name", "phone", "gender", "role", "active"];
+  const allowed = ["name", "phone", "gender", "role", "active", "permissions"];
   const updates = {};
   allowed.forEach((field) => {
     if (req.body[field] !== undefined) updates[field] = req.body[field];
@@ -155,11 +155,21 @@ exports.updateUser = catchAsync(async (req, res) => {
   if (updates.phone !== undefined) updates.phone = parsePhone(updates.phone);
   if (updates.role !== undefined && !ROLES.includes(updates.role)) throw new AppError("نوع الحساب غير صحيح", 400);
   if (updates.active !== undefined && typeof updates.active !== "boolean") throw new AppError("قيمة الحالة غير صحيحة", 400);
+  if (updates.permissions !== undefined) {
+    if (!Array.isArray(updates.permissions) || updates.permissions.some((item) => !User.PERMISSIONS.includes(item))) {
+      throw new AppError("الصلاحيات غير صحيحة", 400);
+    }
+    updates.permissions = [...new Set(updates.permissions)];
+  }
   if (req.user._id.equals(req.params.id) && (updates.active === false || (updates.role && updates.role !== "admin"))) {
     throw new AppError("لا يمكنك إيقاف حسابك أو تغيير صلاحيته", 400);
   }
   const before = await User.findById(req.params.id).lean();
   if (!before) throw new AppError("المستخدم غير موجود", 404);
+  // الصلاحيات المحددة للمعلم والمشرف فقط؛ تُزال عند تغيير الدور لغيرهما
+  if (!["teacher", "supervisor"].includes(updates.role || before.role) && (updates.permissions?.length || before.permissions?.length)) {
+    updates.permissions = [];
+  }
   const user = await User.findByIdAndUpdate(req.params.id, updates, {
     returnDocument: "after",
     runValidators: true,
@@ -167,11 +177,11 @@ exports.updateUser = catchAsync(async (req, res) => {
   if (!user) throw new AppError("المستخدم غير موجود", 404);
   // الحساب الموقوف يُقطع اتصاله الفوري بالمحادثات فورًا
   if (updates.active === false || (updates.role && updates.role !== before.role)) chatEvents.disconnect(user._id);
-  const changes = audit.diff(before, { ...before, ...updates }, ["name", "phone", "gender", "role", "active"]);
+  const changes = audit.diff(before, { ...before, ...updates }, ["name", "phone", "gender", "role", "active", "permissions"]);
   if (changes.length) {
     const fields = changes.map((item) => item.field);
     await audit.record(req.user, {
-      action: fields.includes("role") ? "user.role_change" : fields.includes("active") ? "user.status" : "user.update",
+      action: fields.includes("role") ? "user.role_change" : fields.includes("permissions") ? "user.permissions" : fields.includes("active") ? "user.status" : "user.update",
       entity: { type: user.role, id: user._id, label: user.name },
       summary: fields.includes("active") ? `${user.active ? "تفعيل" : "إيقاف"} حساب ${user.name}` : `تعديل حساب ${user.name}`,
       changes,

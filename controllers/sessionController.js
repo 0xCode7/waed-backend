@@ -19,7 +19,7 @@ const {
   today, assertDay, dateFromDay, addDays, daysBetween, weekdayOf, dayOf,
 } = require("../utils/dates");
 const {
-  ATTENDED, assertAttendance, parseGrade, parsePortion, parseNote, sessionDay,
+  ATTENDED, assertAttendance, parseGrade, parsePortion, parseNote, parseMistakeLog, sessionDay,
 } = require("../utils/education");
 
 const { HOMEWORK_TYPES, HOMEWORK_STATUSES } = Homework;
@@ -353,6 +353,8 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
   };
   assign("memorization", parsePortion(body.memorization, { graded: true, label: "الحفظ الجديد" }));
   assign("review", parsePortion(body.review, { graded: true, label: "المراجعة" }));
+  assign("farReview", parsePortion(body.farReview, { graded: true, label: "المراجعة البعيدة" }));
+  assign("mistakeLog", parseMistakeLog(body.mistakeLog));
   if (body.overallGrade !== undefined) assign("overallGrade", parseGrade(body.overallGrade, "التقييم العام"));
   assign("parentNote", parseNote(body.parentNote, 500, "ملاحظة ولي الأمر"));
   assign("teacherNotes", parseNote(body.teacherNotes, 1000, "الملاحظة الداخلية"));
@@ -360,7 +362,8 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
   // لا تسميع لطالب غائب
   if (!ATTENDED.includes(attendance)) {
     const hasRecitation = (set.memorization || (existing?.memorization?.surah && !unset.memorization))
-      || (set.review || (existing?.review?.surah && !unset.review));
+      || (set.review || (existing?.review?.surah && !unset.review))
+      || (set.farReview || (existing?.farReview?.surah && !unset.farReview));
     if (hasRecitation) throw new AppError("لا يمكن تسجيل حفظ أو مراجعة لطالب غائب", 400);
   }
 
