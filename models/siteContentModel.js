@@ -32,6 +32,21 @@ const siteContentSchema = new Schema({
       program: { type: Schema.Types.ObjectId, ref: "Program", required: true },
       published: { type: Boolean, default: false },
       summary: text(400),
+      imageId: media,
+      imageAlt: text(160),
+      order: { type: Number, min: 0, max: 9999, default: 0 },
+    }],
+  },
+  initiatives: {
+    visible: { type: Boolean, default: false },
+    items: [{
+      _id: false,
+      initiative: { type: Schema.Types.ObjectId, ref: "Initiative", required: true },
+      published: { type: Boolean, default: false },
+      summary: text(400),
+      imageId: media,
+      imageAlt: text(160),
+      order: { type: Number, min: 0, max: 9999, default: 0 },
     }],
   },
   news: {

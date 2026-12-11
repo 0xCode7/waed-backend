@@ -4,6 +4,7 @@ const SiteContent = require("../models/siteContentModel");
 const SiteMedia = require("../models/siteMediaModel");
 const JoinRequest = require("../models/joinRequestModel");
 const Program = require("../models/programModel");
+const { Initiative } = require("../models/initiativeModel");
 const User = require("../models/userModel");
 const { nextSequence } = require("../models/counterModel");
 const catchAsync = require("../utils/catchAsync");
@@ -69,7 +70,19 @@ async function parseContent(body) {
     },
     programs: {
       visible: bool(b.programs?.visible),
-      items: list(b.programs?.items, 60).map((i) => ({ program: optionalId(i?.program), published: bool(i?.published), summary: str(i?.summary, 400) })).filter((i) => i.program),
+      items: list(b.programs?.items, 60).map((i, index) => ({
+        program: optionalId(i?.program), published: bool(i?.published), summary: str(i?.summary, 400),
+        imageId: optionalId(i?.imageId), imageAlt: str(i?.imageAlt, 160),
+        order: Number.isInteger(i?.order) && i.order >= 0 ? Math.min(i.order, 9999) : index,
+      })).filter((i) => i.program),
+    },
+    initiatives: {
+      visible: bool(b.initiatives?.visible),
+      items: list(b.initiatives?.items, 60).map((i, index) => ({
+        initiative: optionalId(i?.initiative), published: bool(i?.published), summary: str(i?.summary, 400),
+        imageId: optionalId(i?.imageId), imageAlt: str(i?.imageAlt, 160),
+        order: Number.isInteger(i?.order) && i.order >= 0 ? Math.min(i.order, 9999) : index,
+      })).filter((i) => i.initiative),
     },
     news: {
       visible: bool(b.news?.visible),
@@ -98,7 +111,12 @@ async function parseContent(body) {
     throw new AppError("أحد البرامج المختارة غير موجود", 400);
   }
   if (new Set(out.programs.items.map((i) => i.program)).size !== out.programs.items.length) throw new AppError("البرنامج مكرر في القائمة", 400);
-  const imageIds = [...new Set([out.hero.imageId, ...out.news.items.map((i) => i.imageId)].filter(Boolean))];
+  const initiativeIds = [...new Set(out.initiatives.items.map((i) => i.initiative))];
+  if (initiativeIds.length && (await Initiative.countDocuments({ _id: { $in: initiativeIds } })) !== initiativeIds.length) {
+    throw new AppError("إحدى المبادرات المختارة غير موجودة", 400);
+  }
+  if (new Set(out.initiatives.items.map((i) => i.initiative)).size !== out.initiatives.items.length) throw new AppError("المبادرة مكررة في القائمة", 400);
+  const imageIds = [...new Set([out.hero.imageId, ...out.news.items.map((i) => i.imageId), ...out.programs.items.map((i) => i.imageId), ...out.initiatives.items.map((i) => i.imageId)].filter(Boolean))];
   if (imageIds.length && (await SiteMedia.countDocuments({ _id: { $in: imageIds } })) !== imageIds.length) {
     throw new AppError("إحدى الصور غير موجودة. أعد رفعها", 400);
   }
@@ -112,6 +130,8 @@ function publishedImageIds(content) {
   const ids = [];
   if (content.hero?.visible && content.hero.imageId) ids.push(String(content.hero.imageId));
   if (content.news?.visible) (content.news.items || []).forEach((i) => { if (i.published && i.imageId) ids.push(String(i.imageId)); });
+  if (content.programs?.visible) (content.programs.items || []).forEach((i) => { if (i.published && i.imageId) ids.push(String(i.imageId)); });
+  if (content.initiatives?.visible) (content.initiatives.items || []).forEach((i) => { if (i.published && i.imageId) ids.push(String(i.imageId)); });
   return new Set(ids);
 }
 
@@ -128,7 +148,7 @@ async function publicPayload() {
   const image = (id) => (id && clean.has(String(id)) ? mediaUrl(id) : null);
   const data = {
     hero: content.hero?.visible ? { title: content.hero.title || "", subtitle: content.hero.subtitle || "", image: image(content.hero.imageId) } : null,
-    about: null, features: [], programs: [], news: [], faq: [], contact: null,
+    about: null, features: [], programs: [], initiatives: [], news: [], faq: [], contact: null,
     join: { enabled: content.join?.enabled !== false, intro: content.join?.intro || "" },
   };
   if (content.about?.visible && (content.about.text || content.about.vision || content.about.mission)) {
@@ -140,14 +160,27 @@ async function publicPayload() {
     const programs = await Program.find({ _id: { $in: items.map((i) => i.program) } })
       .select("name description audience deliveryMode startDate endDate status parentRegistration").lean();
     const byId = new Map(programs.map((p) => [String(p._id), p]));
-    data.programs = items.map((i) => {
+    data.programs = items.sort((a, b) => (a.order || 0) - (b.order || 0)).map((i) => {
       const p = byId.get(String(i.program));
       if (!p) return null;
       return {
         id: p._id, name: p.name, summary: i.summary || p.description || "", audience: p.audience || "",
         deliveryMode: p.deliveryMode || "in_person", startDate: p.startDate || null, endDate: p.endDate || null,
-        openForRegistration: isOpenForRegistration(p),
+        openForRegistration: isOpenForRegistration(p), image: image(i.imageId), imageAlt: i.imageAlt || p.name,
       };
+    }).filter(Boolean);
+  }
+  if (content.initiatives?.visible) {
+    const items = (content.initiatives.items || []).filter((i) => i.published);
+    const initiatives = await Initiative.find({ _id: { $in: items.map((i) => i.initiative) } })
+      .select("name description startDay endDay status").lean();
+    const byId = new Map(initiatives.map((row) => [String(row._id), row]));
+    data.initiatives = items.sort((a, b) => (a.order || 0) - (b.order || 0)).map((i) => {
+      const row = byId.get(String(i.initiative));
+      return row ? {
+        id: row._id, name: row.name, summary: i.summary || row.description || "", startDay: row.startDay,
+        endDay: row.endDay, status: row.status, image: image(i.imageId), imageAlt: i.imageAlt || row.name,
+      } : null;
     }).filter(Boolean);
   }
   if (content.news?.visible) {
@@ -193,7 +226,7 @@ exports.getMedia = catchAsync(async (req, res) => {
 // GET /api/site/content (إدارة المحتوى)
 exports.getContent = catchAsync(async (req, res) => {
   const content = await loadContent();
-  const ids = [content.hero?.imageId, ...(content.news?.items || []).map((i) => i.imageId)].filter(Boolean);
+  const ids = [content.hero?.imageId, ...(content.news?.items || []).map((i) => i.imageId), ...(content.programs?.items || []).map((i) => i.imageId), ...(content.initiatives?.items || []).map((i) => i.imageId)].filter(Boolean);
   const media = await SiteMedia.find({ _id: { $in: ids } }).select("scanStatus").lean();
   res.json({
     success: true,
@@ -211,7 +244,7 @@ exports.updateContent = catchAsync(async (req, res) => {
   const parsed = await parseContent(req.body);
   content.set({ ...parsed, updatedBy: req.user._id });
   await content.save();
-  const sections = ["hero", "about", "features", "programs", "news", "faq", "contact", "join"];
+  const sections = ["hero", "about", "features", "programs", "initiatives", "news", "faq", "contact", "join"];
   const changed = sections.filter((key) => JSON.stringify(audit.clean(before[key]) ?? null) !== JSON.stringify(audit.clean(content.toObject()[key]) ?? null));
   if (changed.length) {
     await audit.record(req.user, {
