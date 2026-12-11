@@ -358,6 +358,46 @@ describe("membership changes", () => {
     assert.equal((await api("GET", `/chat/conversations/${res.json.data.id}`, ctx.T2)).status, 404);
   });
 
+  test("admin creates and manages a manual custom group with mixed roles", async () => {
+    const byName = await api("GET", `/chat/admin/candidates?q=${encodeURIComponent("الثاني")}`, ctx.A);
+    ok(byName);
+    assert.ok(byName.json.data.some((u) => String(u.id) === String(ctx.t2._id)));
+    const byPhone = await api("GET", "/chat/admin/candidates?q=0120000005", ctx.A);
+    ok(byPhone);
+    assert.ok(byPhone.json.data.some((u) => u.phone === "01200000051"));
+    assert.equal((await api("GET", "/chat/admin/candidates?q=012", ctx.T1)).status, 403, "phone search is admin-only");
+
+    const created = await api("POST", "/chat/admin/rooms", ctx.A, {
+      type: "custom", title: "فريق متابعة رمضان",
+      members: [String(ctx.t2._id), String(ctx.s2._id), String(ctx.p1._id)],
+    });
+    ok(created, 201);
+    ctx.customRoom = String(created.json.data.id);
+    const details = await api("GET", `/chat/admin/rooms/${ctx.customRoom}`, ctx.A);
+    assert.deepEqual(details.json.data.members.map((m) => m.user.role).sort(), ["admin", "parent", "supervisor", "teacher"]);
+    assert.ok(details.json.data.members.every((m) => m.user.phone));
+    for (const token of [ctx.T2, ctx.S2, ctx.P1]) ok(await api("GET", `/chat/conversations/${ctx.customRoom}`, token));
+    assert.equal((await api("GET", `/chat/conversations/${ctx.customRoom}`, ctx.T1)).status, 404);
+
+    const added = await api("POST", `/chat/admin/rooms/${ctx.customRoom}/members/batch`, ctx.A, { userIds: [String(ctx.t1._id), String(ctx.p2._id)] });
+    ok(added, 201);
+    assert.equal(added.json.data.added, 2);
+    ok(await send(ctx.P1, ctx.customRoom, "رسالة المجموعة المخصصة"), 201);
+    assert.ok((await api("GET", "/chat/unread", ctx.T1)).json.data.unread > 0);
+    ok(await api("PATCH", `/chat/admin/rooms/${ctx.customRoom}`, ctx.A, { title: "فريق المتابعة العام" }));
+    ok(await api("DELETE", `/chat/admin/rooms/${ctx.customRoom}/members/${ctx.p2._id}`, ctx.A));
+    assert.equal((await api("GET", `/chat/conversations/${ctx.customRoom}`, ctx.P2)).status, 404);
+    const history = await api("GET", `/chat/admin/rooms/${ctx.customRoom}`, ctx.A);
+    assert.ok(history.json.data.history.some((m) => String(m.user?.id) === String(ctx.p2._id) && m.addedBy && m.removedBy));
+
+    ok(await api("PATCH", `/students/${ctx.kids[0]._id}`, ctx.A, { halaqa: ctx.h2 }));
+    ok(await api("GET", `/chat/conversations/${ctx.customRoom}`, ctx.P1), 200);
+    ok(await api("PATCH", `/students/${ctx.kids[0]._id}`, ctx.A, { halaqa: ctx.h1 }));
+    ok(await api("PATCH", `/chat/admin/rooms/${ctx.customRoom}`, ctx.A, { status: "archived" }));
+    assert.equal((await send(ctx.T1, ctx.customRoom, "لن ترسل")).status, 403);
+    ok(await api("GET", `/chat/conversations/${ctx.customRoom}/messages`, ctx.T1));
+  });
+
   test("suspended account loses access immediately", async () => {
     ok(await api("PATCH", `/users/${ctx.p3._id}`, ctx.A, { active: false }));
     assert.equal((await api("GET", "/chat/conversations", ctx.P3)).status, 401);

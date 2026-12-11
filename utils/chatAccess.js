@@ -19,6 +19,7 @@ const ROOM_ROLES = {
   halaqa: ["admin", "teacher", "supervisor", "parent"],
   admin_teachers: ["admin", "teacher"],
   admin_supervisors: ["admin", "supervisor"],
+  custom: ["admin", "teacher", "supervisor", "parent"],
 };
 const STAFF_ROOM_TITLES = { admin_teachers: "الإدارة والمعلمون", admin_supervisors: "الإدارة والمشرفون" };
 const ROLE_LABELS = { admin: "الإدارة", teacher: "معلم", supervisor: "مشرف", parent: "ولي أمر" };
@@ -249,6 +250,7 @@ async function sendState(user, conversation) {
     const scope = conversation.program ? "المجموعة أو البرنامج متوقف" : "الحلقة متوقفة";
     return { canSend: false, reason: conversation.statusReason === "halaqa_inactive" ? `الغرفة مغلقة لأن ${scope}` : "الغرفة مغلقة" };
   }
+  if (conversation.status === "archived") return { canSend: false, reason: "الغرفة مؤرشفة" };
   if (conversation.type === "direct") {
     const other = await Member.findOne({ conversation: conversation._id, user: { $ne: user._id }, active: true }).select("user").lean();
     const otherUser = other && await User.findById(other.user).select("role active name").lean();

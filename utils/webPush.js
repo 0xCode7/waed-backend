@@ -21,7 +21,7 @@ const CATEGORY = {
   account: ["حسابك", "تحديث في حسابك."],
   program: ["البرامج", "تحديث في البرامج."],
 };
-const ROOM_WORD = { halaqa: "غرفة", admin_teachers: "غرفة", admin_supervisors: "غرفة" };
+const ROOM_WORD = { halaqa: "غرفة", admin_teachers: "غرفة", admin_supervisors: "غرفة", custom: "مجموعة" };
 
 // الوجهة: مسار داخلي فقط بصيغة آمنة (المعرفات من الخادم). أي شيء آخر ← صفحة الإشعارات
 const SAFE_LINK = /^\/dashboard(\/[A-Za-z0-9_-]+)*(\?[A-Za-z0-9_=&-]{0,80})?$/;

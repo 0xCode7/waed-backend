@@ -10,8 +10,8 @@ const audit = require("../utils/audit");
 const events = require("../utils/chatEvents");
 const access = require("../utils/chatAccess");
 
-const GROUP_TYPES = ["halaqa", "admin_teachers", "admin_supervisors"];
-const STATUS_LABELS = { active: "نشطة", paused: "موقوفة مؤقتًا", closed: "مغلقة" };
+const GROUP_TYPES = ["halaqa", "admin_teachers", "admin_supervisors", "custom"];
+const STATUS_LABELS = { active: "نشطة", paused: "موقوفة مؤقتًا", closed: "مغلقة", archived: "مؤرشفة" };
 const LEFT_REASONS = { out_of_scope: "خرج من نطاق الغرفة", removed_by_admin: "أزالته الإدارة" };
 
 const objectId = (value, message) => {
@@ -43,7 +43,7 @@ exports.listRooms = catchAsync(async (req, res) => {
   await access.syncForUser(req.user);
   const filter = { type: { $in: GROUP_TYPES } };
   if (GROUP_TYPES.includes(req.query.type)) filter.type = req.query.type;
-  if (["active", "paused", "closed"].includes(req.query.status)) filter.status = req.query.status;
+  if (["active", "paused", "closed", "archived"].includes(req.query.status)) filter.status = req.query.status;
   const q = String(req.query.q || "").trim().slice(0, 60);
   if (q) {
     const users = await User.find({ name: { $regex: escape(q), $options: "i" } }).select("_id").limit(200).lean();
@@ -54,10 +54,10 @@ exports.listRooms = catchAsync(async (req, res) => {
   res.json({ success: true, data: await Promise.all(rooms.map(roomSummary)) });
 });
 
-// POST /chat/admin/rooms { title, type: admin_teachers|admin_supervisors, members: [] } — غرفة إدارية لمجموعة محددة
+// POST /chat/admin/rooms { title, type, members: [] } — غرفة يدوية مختارة العضوية
 exports.createRoom = catchAsync(async (req, res) => {
   const body = req.body || {};
-  if (!["admin_teachers", "admin_supervisors"].includes(body.type)) throw new AppError("نوع الغرفة غير صحيح", 400);
+  if (!["admin_teachers", "admin_supervisors", "custom"].includes(body.type)) throw new AppError("نوع الغرفة غير صحيح", 400);
   const title = typeof body.title === "string" ? body.title.trim().replace(/\s+/g, " ") : "";
   if (title.length < 3 || title.length > 100) throw new AppError("اسم الغرفة بين 3 و100 حرف", 400);
   const allowed = access.ROOM_ROLES[body.type];
@@ -81,9 +81,9 @@ exports.createRoom = catchAsync(async (req, res) => {
 // GET /chat/admin/rooms/:id — الأعضاء الحاليون + سجل العضوية
 exports.getRoom = catchAsync(async (req, res) => {
   const room = await loadRoom(req.params.id);
-  const all = await Member.find({ conversation: room._id }).populate("user", "name role active").populate("addedBy removedBy", "name").sort({ createdAt: -1 }).lean();
+  const all = await Member.find({ conversation: room._id }).populate("user", "name role phone active").populate("addedBy removedBy", "name").sort({ createdAt: -1 }).lean();
   const view = (m) => ({
-    id: m._id, user: m.user ? { id: m.user._id, name: m.user.name, role: m.user.role, roleLabel: access.ROLE_LABELS[m.user.role], active: m.user.active } : null,
+    id: m._id, user: m.user ? { id: m.user._id, name: m.user.name, role: m.user.role, roleLabel: access.ROLE_LABELS[m.user.role], phone: m.user.phone, avatar: null, active: m.user.active } : null,
     source: m.source, joinedAt: m.joinedAt, leftAt: m.leftAt, leftReason: m.leftReason, leftReasonLabel: LEFT_REASONS[m.leftReason] || null,
     addedBy: m.addedBy?.name || null, removedBy: m.removedBy?.name || null, active: m.active,
   });
@@ -99,16 +99,49 @@ exports.getRoom = catchAsync(async (req, res) => {
   });
 });
 
-// GET /chat/admin/rooms/:id/candidates?q= — من يمكن إضافته (لا طلاب أبدًا)
+const candidateFilter = (q, excluded = []) => ({
+  role: { $in: access.ROOM_ROLES.custom }, active: true, _id: { $nin: excluded },
+  ...(q ? { $or: [{ name: { $regex: escape(q), $options: "i" } }, { phone: { $regex: escape(q), $options: "i" } }] } : {}),
+});
+const candidateView = (u) => ({ id: u._id, name: u.name, role: u.role, roleLabel: access.ROLE_LABELS[u.role], phone: u.phone, avatar: null });
+
+// GET /chat/admin/candidates?q= — بحث الإدارة قبل إنشاء مجموعة مخصصة
+exports.searchCandidates = catchAsync(async (req, res) => {
+  const q = String(req.query.q || "").trim().slice(0, 60);
+  const users = await User.find(candidateFilter(q)).select("name role phone").sort({ role: 1, name: 1 }).limit(50).lean();
+  res.json({ success: true, data: users.map(candidateView) });
+});
+
+// GET /chat/admin/rooms/:id/candidates?q= — من يمكن إضافته
 exports.candidates = catchAsync(async (req, res) => {
   const room = await loadRoom(req.params.id);
   const active = await Member.distinct("user", { conversation: room._id, active: true });
   const q = String(req.query.q || "").trim().slice(0, 60);
-  const users = await User.find({
-    role: { $in: access.ROOM_ROLES[room.type] }, active: true, _id: { $nin: active },
-    ...(q ? { name: { $regex: escape(q), $options: "i" } } : {}),
-  }).select("name role").sort({ role: 1, name: 1 }).limit(50).lean();
-  res.json({ success: true, data: users.map((u) => ({ id: u._id, name: u.name, role: u.role, roleLabel: access.ROLE_LABELS[u.role] })) });
+  const filter = candidateFilter(q, active);
+  filter.role = { $in: access.ROOM_ROLES[room.type] };
+  const users = await User.find(filter).select("name role phone").sort({ role: 1, name: 1 }).limit(50).lean();
+  res.json({ success: true, data: users.map(candidateView) });
+});
+
+async function addUsers(room, rawIds, actor) {
+  const ids = [...new Set((Array.isArray(rawIds) ? rawIds : []).map(String))];
+  if (!ids.length || ids.length > 500 || ids.some((id) => !mongoose.isValidObjectId(id))) throw new AppError("اختر أعضاء صالحين", 400);
+  const active = await Member.distinct("user", { conversation: room._id, user: { $in: ids }, active: true });
+  const activeSet = new Set(active.map(String));
+  const users = await User.find({ _id: { $in: ids.filter((id) => !activeSet.has(id)) }, active: true, role: { $in: access.ROOM_ROLES[room.type] } }).select("name role").lean();
+  if (!users.length) throw new AppError("لا يوجد أعضاء جدد صالحون للإضافة", 400);
+  await Member.updateMany({ conversation: room._id, user: { $in: users.map((u) => u._id) }, excluded: true }, { excluded: false });
+  const now = new Date();
+  await Member.insertMany(users.map((u) => ({ conversation: room._id, user: u._id, role: u.role, source: "manual", addedBy: actor._id, lastReadAt: now })));
+  await audit.record(actor, { action: "chat.member_add", entity: { type: "conversation", id: room._id, label: room.title }, summary: `إضافة ${users.length} عضو إلى غرفة ${room.title}`, meta: { users: users.map((u) => u._id) } });
+  events.publish(users.map((u) => u._id), "conversations", { conversationId: room._id });
+  return users;
+}
+
+exports.addMembers = catchAsync(async (req, res) => {
+  const room = await loadRoom(req.params.id);
+  const users = await addUsers(room, req.body?.userIds, req.user);
+  res.status(201).json({ success: true, data: { added: users.length } });
 });
 
 // POST /chat/admin/rooms/:id/members { userId }
@@ -163,7 +196,7 @@ exports.updateRoom = catchAsync(async (req, res) => {
   const body = req.body || {};
   const set = {};
   if (body.status !== undefined) {
-    if (!["active", "paused", "closed"].includes(body.status)) throw new AppError("حالة الغرفة غير صحيحة", 400);
+    if (!["active", "paused", "closed", "archived"].includes(body.status)) throw new AppError("حالة الغرفة غير صحيحة", 400);
     if (body.status === "active" && room.type === "halaqa") {
       const halaqa = await Halaqa.findById(room.halaqa).select("active").lean();
       if (!halaqa?.active) throw new AppError("لا يمكن تفعيل غرفة حلقة متوقفة. فعّل الحلقة أولًا", 400);
@@ -182,7 +215,7 @@ exports.updateRoom = catchAsync(async (req, res) => {
   await audit.record(req.user, {
     action: set.status ? "chat.room_status" : "chat.room_update",
     entity: { type: "conversation", id: room._id, label: updated.title },
-    summary: set.status ? `${{ active: "تفعيل", paused: "إيقاف مؤقت", closed: "إغلاق" }[set.status]} غرفة ${updated.title}` : `تعديل اسم الغرفة إلى ${updated.title}`,
+    summary: set.status ? `${{ active: "تفعيل", paused: "إيقاف مؤقت", closed: "إغلاق", archived: "أرشفة" }[set.status]} غرفة ${updated.title}` : `تعديل اسم الغرفة إلى ${updated.title}`,
     changes: Object.keys(set).filter((k) => k !== "statusReason").map((field) => ({ field, from: room[field], to: set[field] })),
   });
   const members = await Member.find({ conversation: room._id, active: true }).select("user").lean();

@@ -25,11 +25,13 @@ router.delete("/messages/:id", chat.deleteMessage);
 
 router.use("/admin", auth.allowTo("admin"));
 router.get("/admin/rooms", admin.listRooms);
+router.get("/admin/candidates", admin.searchCandidates);
 router.post("/admin/rooms", admin.createRoom);
 router.get("/admin/rooms/:id", admin.getRoom);
 router.patch("/admin/rooms/:id", admin.updateRoom);
 router.get("/admin/rooms/:id/candidates", admin.candidates);
 router.post("/admin/rooms/:id/members", admin.addMember);
+router.post("/admin/rooms/:id/members/batch", admin.addMembers);
 router.delete("/admin/rooms/:id/members/:userId", admin.removeMember);
 
 module.exports = router;

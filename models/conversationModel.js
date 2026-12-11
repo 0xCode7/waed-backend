@@ -2,8 +2,8 @@ const mongoose = require("mongoose");
 
 // محادثة: خاصة بين شخصين (direct) أو غرفة جماعية.
 // halaqa: غرفة حلقة (واحدة لكل حلقة). admin_teachers/admin_supervisors: غرف الإدارة مع المعلمين/المشرفين.
-const CONVERSATION_TYPES = ["direct", "halaqa", "admin_teachers", "admin_supervisors"];
-const CONVERSATION_STATUSES = ["active", "paused", "closed"];
+const CONVERSATION_TYPES = ["direct", "halaqa", "admin_teachers", "admin_supervisors", "custom"];
+const CONVERSATION_STATUSES = ["active", "paused", "closed", "archived"];
 
 const conversationSchema = new mongoose.Schema({
   type: { type: String, enum: CONVERSATION_TYPES, required: true },

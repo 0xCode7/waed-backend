@@ -115,7 +115,7 @@ async function conversationView(conversation, member, user, { withUnread = true 
     base.subtitle = conversation.program ? "غرفة مجموعة البرنامج" : "غرفة الحلقة";
     base.program = conversation.program || null;
   } else {
-    base.subtitle = conversation.type === "admin_teachers" ? "غرفة الإدارة والمعلمين" : "غرفة الإدارة والمشرفين";
+    base.subtitle = conversation.type === "custom" ? "مجموعة مخصصة" : conversation.type === "admin_teachers" ? "غرفة الإدارة والمعلمين" : "غرفة الإدارة والمشرفين";
   }
   return base;
 }
