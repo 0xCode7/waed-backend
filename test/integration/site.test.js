@@ -196,7 +196,7 @@ describe("طلبات الانضمام", () => {
     assert.equal(list.status, 200);
     assert.ok(list.json.data.some((r) => r._id === ctx.requestId));
     // بعد الإغلاق يمكن إرسال طلب جديد لنفس الرقم
-    await api("PATCH", `/site/join-requests/${ctx.requestId}`, ctx.A, { status: "accepted" });
+    await api("PATCH", `/site/join-requests/${ctx.requestId}`, ctx.A, { status: "archived" });
     site.resetLimits();
     assert.equal((await api("POST", "/site/join-requests", null, valid, { ip: "10.9.0.6" })).status, 201);
     const AuditLog = require("../../models/auditLogModel");
