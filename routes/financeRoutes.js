@@ -8,6 +8,8 @@ router.use(auth.protect);
 // ولي الأمر: كشف حساب وإيصالات أبنائه فقط (التحقق في الـcontroller). الباقي لصلاحية finance أو الإدارة.
 router.get("/students/:id/statement", auth.allowTo("admin", "teacher", "supervisor", "parent"), finance.getStatement);
 router.get("/payments/:id/receipt", auth.allowTo("admin", "teacher", "supervisor", "parent"), finance.getReceipt);
+router.get("/payouts/mine", auth.allowTo("teacher", "supervisor"), finance.myPayouts);
+router.get("/payouts/payments/:paymentId/receipt", auth.allowTo("admin", "teacher", "supervisor"), finance.getPayoutReceipt);
 
 router.use(auth.allowPermission("finance"));
 router.get("/overview", finance.getOverview);
@@ -33,6 +35,8 @@ router.post("/payouts/compute", finance.computePayouts);
 router.patch("/payouts/:id", finance.updatePayout);
 router.post("/payouts/:id/approve", finance.approvePayout);
 router.post("/payouts/:id/pay", finance.payPayout);
+router.post("/payouts/pay/bulk", finance.bulkPayPayouts);
+router.post("/payouts/payments/:paymentId/void", finance.voidPayoutPayment);
 router.post("/payouts/:id/void", finance.voidPayout);
 router.get("/treasury", finance.getTreasury);
 router.post("/treasury/entries", finance.createTreasuryEntry);

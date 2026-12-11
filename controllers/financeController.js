@@ -11,7 +11,7 @@ const Subscription = require("../models/subscriptionModel");
 const Payment = require("../models/paymentModel");
 const Setting = require("../models/settingModel");
 const { nextSequence } = require("../models/counterModel");
-const { FeePlan, Charge, Expense, StaffRule, StaffPayout, TreasuryEntry } = require("../models/financeModels");
+const { FeePlan, Charge, Expense, StaffRule, StaffPayout, StaffPayoutPayment, TreasuryEntry } = require("../models/financeModels");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const audit = require("../utils/audit");
@@ -593,7 +593,10 @@ exports.correctExpense = catchAsync(async (req, res) => {
 });
 
 // ===== مستحقات المعلمين والمشرفين =====
-const BASIS_LABELS = { fixed_monthly: "مبلغ شهري ثابت", per_session: "لكل جلسة مكتملة", per_student: "لكل طالب نشط" };
+const BASIS_LABELS = {
+  fixed_monthly: "مبلغ شهري ثابت", per_session: "لكل جلسة مكتملة", per_hour: "لكل ساعة معتمدة",
+  per_student: "لكل طالب نشط", manual: "يدوي",
+};
 
 exports.listStaff = catchAsync(async (req, res) => {
   const [users, rules] = await Promise.all([
@@ -633,6 +636,7 @@ exports.updateStaffRule = catchAsync(async (req, res) => {
 // عدد الوحدات حسب الأساس في شهر معين
 async function unitsFor(rule, user, periodKey) {
   if (rule.basis === "fixed_monthly") return 1;
+  if (["per_hour", "manual"].includes(rule.basis)) return null; // لا نفترض ساعات أو مبلغًا؛ يرسله مسؤول المالية صراحة.
   const field = user.role === "supervisor" ? "supervisor" : "teacher";
   if (rule.basis === "per_session") {
     // جلسات مكتملة سجلها المعلم (أو في حلقات المشرف) خلال الشهر
@@ -650,7 +654,8 @@ const viewPayout = (p) => ({
   id: p._id, user: p.user?.name ? { id: p.user._id, name: p.user.name, role: p.user.role } : p.user, periodKey: p.periodKey,
   basis: p.basis, basisLabel: BASIS_LABELS[p.basis] || null, units: p.units, rate: money(p.rateMinor), base: money(p.baseMinor),
   adjustments: (p.adjustments || []).map((a) => ({ label: a.label, amount: money(a.amountMinor) })),
-  net: money(p.netMinor), state: p.state, status: p.status, paidDay: p.paidDay || null, method: p.method || null, voidReason: p.voidReason || null,
+  net: money(p.netMinor), paid: money(p.paidMinor || 0), remaining: money(Math.max(0, p.netMinor - (p.paidMinor || 0))),
+  state: p.state, status: p.status, paidDay: p.paidDay || null, method: p.method || null, voidReason: p.voidReason || null,
 });
 
 // POST /api/finance/payouts/compute { periodKey } → مسودات لمن له قاعدة فعالة (لا يكرر الموجود)
@@ -666,7 +671,13 @@ exports.computePayouts = catchAsync(async (req, res) => {
   for (const user of users) {
     const rule = latest.get(String(user._id));
     if (await StaffPayout.exists({ user: user._id, periodKey, status: "active" })) continue;
-    const units = await unitsFor(rule, user, periodKey);
+    let units = await unitsFor(rule, user, periodKey);
+    if (units === null) {
+      const supplied = req.body?.units?.[String(user._id)];
+      if (supplied === undefined) continue;
+      if (typeof supplied !== "number" || !Number.isFinite(supplied) || supplied < 0 || supplied > 10000) throw new AppError(`عدد الوحدات غير صحيح لـ ${user.name}`, 400);
+      units = supplied;
+    }
     const baseMinor = units * rule.rateMinor;
     try {
       await StaffPayout.create({ user: user._id, periodKey, rule: rule._id, basis: rule.basis, units, rateMinor: rule.rateMinor, baseMinor, netMinor: baseMinor, createdBy: req.user._id });
@@ -685,6 +696,25 @@ exports.listPayouts = catchAsync(async (req, res) => {
   if (req.query.status !== "all") filter.status = "active";
   const items = await StaffPayout.find(filter).populate("user", "name role").sort({ periodKey: -1, createdAt: -1 }).limit(1000).lean();
   res.json({ success: true, data: items.map(viewPayout) });
+});
+
+// المعلم أو المشرف يرى حسابه فقط، ولا يحتاج صلاحية finance.
+exports.myPayouts = catchAsync(async (req, res) => {
+  const items = await StaffPayout.find({ user: req.user._id, status: "active" }).sort({ periodKey: -1 }).limit(120).lean();
+  res.json({ success: true, data: items.map(viewPayout) });
+});
+
+exports.getPayoutReceipt = catchAsync(async (req, res) => {
+  const payment = await StaffPayoutPayment.findOne({ _id: assertObjectId(req.params.paymentId), status: "active" }).populate("user", "name role").populate("createdBy", "name").lean();
+  if (!payment) throw new AppError("سند الصرف غير موجود", 404);
+  if (!hasPermission(req.user, "finance") && String(payment.user._id) !== String(req.user._id)) throw new AppError("ليس لديك صلاحية", 403);
+  const payout = await StaffPayout.findById(payment.payout).lean();
+  res.json({ success: true, data: {
+    receiptNo: `PAY-${String(payment._id).slice(-8).toUpperCase()}`, paymentId: payment._id,
+    beneficiary: { id: payment.user._id, name: payment.user.name, role: payment.user.role },
+    periodKey: payout?.periodKey, day: payment.day, amount: money(payment.amountMinor), method: payment.method,
+    treasury: payment.treasury || null, recordedBy: payment.createdBy?.name || null,
+  } });
 });
 
 exports.updatePayout = catchAsync(async (req, res) => {
@@ -724,13 +754,77 @@ exports.payPayout = catchAsync(async (req, res) => {
   const method = text(req.body?.method, 60, "طريقة الصرف") || settings.paymentMethods[0];
   const day = dayOrToday(req.body?.day, "تاريخ الصرف");
   if (day > today()) throw new AppError("تاريخ الصرف لا يمكن أن يكون في المستقبل", 400);
-  await transitionPayout(req, req.params.id, "approved", { state: "paid", paidDay: day, method }, "صرف مستحق");
-  res.json({ success: true });
+  const key = idempotencyKey(req);
+  if (!key) throw new AppError("مفتاح منع التكرار مطلوب للصرف", 400);
+  const payout = await StaffPayout.findOne({ _id: assertObjectId(req.params.id), status: "active", state: { $in: ["approved", "partial"] } }).populate("user", "name role");
+  if (!payout) throw new AppError("لا يمكن الصرف على هذا المستحق في حالته الحالية", 400);
+  const remaining = payout.netMinor - (payout.paidMinor || 0);
+  const amountMinor = req.body?.amount === undefined ? remaining : toMinor(req.body.amount, { label: "قيمة الصرف" });
+  if (amountMinor > remaining) throw new AppError("قيمة الصرف أكبر من المتبقي", 400);
+  let payment;
+  try {
+    payment = await StaffPayoutPayment.create({ payout: payout._id, user: payout.user._id, amountMinor, day, method, treasury: text(req.body?.treasury, 80, "الخزينة"), idempotencyKey: key, createdBy: req.user._id });
+  } catch (error) {
+    if (!isDuplicateKey(error)) throw error;
+    payment = await StaffPayoutPayment.findOne({ idempotencyKey: key });
+    if (String(payment.payout) !== String(payout._id)) throw new AppError("مفتاح منع التكرار مستخدم لعملية أخرى", 409);
+    return res.json({ success: true, duplicate: true, data: { paymentId: payment._id } });
+  }
+  payout.paidMinor = (payout.paidMinor || 0) + amountMinor;
+  payout.state = payout.paidMinor === payout.netMinor ? "paid" : "partial";
+  payout.paidDay = day; payout.method = method;
+  await payout.save();
+  await audit.record(req.user, { action: "finance.payout_pay", entity: { type: payout.user.role, id: payout.user._id, label: payout.user.name }, summary: `صرف ${money(amountMinor)} ج.م من مستحق ${monthLabel(payout.periodKey)} (${payout.state === "paid" ? "كامل" : "جزئي"})` });
+  res.status(201).json({ success: true, data: { paymentId: payment._id, ...viewPayout(payout) } });
+});
+
+exports.voidPayoutPayment = catchAsync(async (req, res) => {
+  const reason = reasonOf(req.body);
+  const payment = await StaffPayoutPayment.findOneAndUpdate(
+    { _id: assertObjectId(req.params.paymentId), status: "active" },
+    { status: "voided", voidedAt: new Date(), voidedBy: req.user._id, voidReason: reason }, { returnDocument: "after" },
+  );
+  if (!payment) throw new AppError("دفعة الصرف غير موجودة أو ملغاة", 404);
+  const paid = await StaffPayoutPayment.aggregate([{ $match: { payout: payment.payout, status: "active" } }, { $group: { _id: null, total: { $sum: "$amountMinor" } } }]);
+  const paidMinor = paid[0]?.total || 0;
+  const payout = await StaffPayout.findById(payment.payout);
+  if (payout) { payout.paidMinor = paidMinor; payout.state = paidMinor === 0 ? "approved" : paidMinor >= payout.netMinor ? "paid" : "partial"; await payout.save(); }
+  await audit.record(req.user, { action: "finance.payout_payment_void", entity: { type: "payout_payment", id: payment._id }, summary: `عكس دفعة راتب ${money(payment.amountMinor)} ج.م: ${reason}` });
+  res.json({ success: true, data: payout ? viewPayout(payout) : null });
+});
+
+exports.bulkPayPayouts = catchAsync(async (req, res) => {
+  if (!Array.isArray(req.body?.items) || !req.body.items.length || req.body.items.length > 100) throw new AppError("قائمة الصرف غير صحيحة", 400);
+  const results = [];
+  for (const item of req.body.items) {
+    if (!item?.idempotencyKey || !KEY_RE.test(item.idempotencyKey)) throw new AppError("مفتاح منع التكرار مطلوب لكل عملية", 400);
+    const payout = await StaffPayout.findOne({ _id: assertObjectId(item.id), status: "active", state: { $in: ["approved", "partial"] } });
+    if (!payout) { results.push({ id: item.id, success: false, reason: "invalid_state" }); continue; }
+    const remaining = payout.netMinor - (payout.paidMinor || 0);
+    const amountMinor = item.amount === undefined ? remaining : toMinor(item.amount, { label: "قيمة الصرف" });
+    if (amountMinor > remaining) { results.push({ id: item.id, success: false, reason: "exceeds_remaining" }); continue; }
+    let payment;
+    try {
+      payment = await StaffPayoutPayment.create({ payout: payout._id, user: payout.user, amountMinor,
+        day: dayOrToday(item.day || req.body.day, "تاريخ الصرف"), method: text(item.method || req.body.method, 60, "طريقة الصرف", { required: true }),
+        treasury: text(item.treasury || req.body.treasury, 80, "الخزينة"), idempotencyKey: item.idempotencyKey, createdBy: req.user._id });
+    } catch (error) {
+      if (!isDuplicateKey(error)) throw error;
+      payment = await StaffPayoutPayment.findOne({ idempotencyKey: item.idempotencyKey });
+      results.push({ id: item.id, success: true, duplicate: true, paymentId: payment._id }); continue;
+    }
+    payout.paidMinor = (payout.paidMinor || 0) + amountMinor;
+    payout.state = payout.paidMinor === payout.netMinor ? "paid" : "partial";
+    payout.paidDay = payment.day; payout.method = payment.method; await payout.save();
+    results.push({ id: item.id, success: true, paymentId: payment._id });
+  }
+  await audit.record(req.user, { action: "finance.payout_bulk_pay", entity: { type: "finance", label: "صرف جماعي" }, summary: `صرف جماعي: ${results.filter((r) => r.success).length} عملية` });
+  res.status(201).json({ success: true, data: results });
 });
 
 exports.voidPayout = catchAsync(async (req, res) => {
   const reason = reasonOf(req.body);
-  const payout = await StaffPayout.findOneAndUpdate({ _id: assertObjectId(req.params.id), status: "active" }, { status: "voided", voidedAt: new Date(), voidedBy: req.user._id, voidReason: reason }, { returnDocument: "after" });
+  const payout = await StaffPayout.findOneAndUpdate({ _id: assertObjectId(req.params.id), status: "active", paidMinor: { $in: [0, null] } }, { status: "voided", voidedAt: new Date(), voidedBy: req.user._id, voidReason: reason }, { returnDocument: "after" });
   if (!payout) throw new AppError("المستحق غير موجود أو ملغى", 404);
   await audit.record(req.user, { action: "finance.payout_void", entity: { type: "payout", id: payout._id }, summary: `إلغاء مستحق ${payout.periodKey} (${money(payout.netMinor)} ج.م): ${reason}` });
   res.json({ success: true });
@@ -747,7 +841,7 @@ async function movements(from, to, { scopedStudents = null } = {}) {
   const [payments, expenses, payouts, entries] = await Promise.all([
     Payment.find(paymentFilter).lean(),
     scopedStudents ? [] : Expense.find({ status: "active", day: dayRange }).lean(),
-    scopedStudents ? [] : StaffPayout.find({ status: "active", state: "paid", paidDay: dayRange }).lean(),
+    scopedStudents ? [] : StaffPayoutPayment.find({ status: "active", day: dayRange }).lean(),
     scopedStudents ? [] : TreasuryEntry.find({ status: "active", day: dayRange }).lean(),
   ]);
   return { payments: payments.filter((p) => paymentDay(p) >= from && paymentDay(p) <= to), expenses, payouts, entries };
@@ -757,7 +851,7 @@ function cashSummary({ payments, expenses, payouts, entries }) {
   const sum = (list, fn) => list.reduce((total, item) => total + fn(item), 0);
   const collected = sum(payments, paymentMinor);
   const spent = sum(expenses, (e) => e.amountMinor);
-  const paidStaff = sum(payouts, (p) => p.netMinor);
+  const paidStaff = sum(payouts, (p) => p.amountMinor);
   const manualIn = sum(entries.filter((e) => e.amountMinor > 0), (e) => e.amountMinor);
   const manualOut = -sum(entries.filter((e) => e.amountMinor < 0), (e) => e.amountMinor);
   return { collected, spent, paidStaff, manualIn, manualOut, net: collected + manualIn - spent - paidStaff - manualOut };
@@ -773,7 +867,7 @@ exports.getTreasury = catchAsync(async (req, res) => {
   const byMethod = {};
   during.payments.forEach((p) => { byMethod[p.method || "—"] = (byMethod[p.method || "—"] || 0) + paymentMinor(p); });
   during.expenses.forEach((e) => { byMethod[e.method || "—"] = (byMethod[e.method || "—"] || 0) - e.amountMinor; });
-  during.payouts.forEach((p) => { byMethod[p.method || "—"] = (byMethod[p.method || "—"] || 0) - p.netMinor; });
+  during.payouts.forEach((p) => { byMethod[p.method || "—"] = (byMethod[p.method || "—"] || 0) - p.amountMinor; });
   const entries = await TreasuryEntry.find({ day: { $gte: from, $lte: to } }).populate("createdBy", "name").sort({ day: -1 }).lean();
   res.json({
     success: true,
@@ -830,7 +924,7 @@ async function buildReport(query) {
   charges.forEach((c) => { const b = bucket(c.dueDay.slice(0, 7)); b.accrued += c.netMinor; b.discounts += c.grossMinor - c.netMinor; });
   flows.payments.forEach((p) => { bucket(paymentDay(p).slice(0, 7)).collected += paymentMinor(p); });
   flows.expenses.forEach((e) => { bucket(e.day.slice(0, 7)).expenses += e.amountMinor; });
-  flows.payouts.forEach((p) => { bucket(p.paidDay.slice(0, 7)).staff += p.netMinor; });
+  flows.payouts.forEach((p) => { bucket(p.day.slice(0, 7)).staff += p.amountMinor; });
   const byCategory = {};
   flows.expenses.forEach((e) => { byCategory[e.category] = (byCategory[e.category] || 0) + e.amountMinor; });
   const byMethod = {};
