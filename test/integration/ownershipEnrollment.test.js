@@ -39,6 +39,8 @@ test("مالك تقرير المعلم وحده يعدل المحتوى، وال
   const id = created.json.data._id;
   assert.equal((await api("PATCH", `/reports/${id}`, ctx.A, { generalTopic: "تعديل إداري" })).status, 403);
   assert.equal((await api("POST", `/reports/${id}/follow-ups`, ctx.A, { student: String(ctx.student._id), attendance: "present" })).status, 403);
+  assert.equal((await api("PATCH", `/sessions/${id}`, ctx.A, { generalTopic: "تجاوز من واجهة الجلسة" })).status, 403);
+  assert.equal((await api("PUT", `/sessions/${id}/students/${ctx.student._id}`, ctx.A, { attendance: "present", overallGrade: "excellent" })).status, 403);
   assert.equal((await api("PATCH", `/reports/${id}`, ctx.T, { generalTopic: "تصحيح المعلم" })).status, 200);
   const note = await api("POST", `/reports/${id}/review-notes`, ctx.S, { text: "يرجى توضيح الواجب", requestCorrection: true });
   assert.equal(note.status, 201, JSON.stringify(note.json));
