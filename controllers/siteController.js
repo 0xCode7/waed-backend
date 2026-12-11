@@ -4,7 +4,11 @@ const SiteContent = require("../models/siteContentModel");
 const SiteMedia = require("../models/siteMediaModel");
 const JoinRequest = require("../models/joinRequestModel");
 const Program = require("../models/programModel");
+const { Initiative } = require("../models/initiativeModel");
 const User = require("../models/userModel");
+const Student = require("../models/studentModel");
+const Halaqa = require("../models/halaqaModel");
+const Enrollment = require("../models/enrollmentModel");
 const { nextSequence } = require("../models/counterModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
@@ -13,8 +17,9 @@ const { notify } = require("../utils/notify");
 const storage = require("../utils/chatStorage");
 const { sniff } = require("../utils/fileType");
 const { scanBuffer } = require("../utils/virusScan");
-const { normalizePhone, isEgyptianPhone, escapeRegex } = require("../utils/accounts");
+const { normalizePhone, isEgyptianPhone, escapeRegex, generateTemporaryPassword } = require("../utils/accounts");
 const { assertObjectId } = require("../utils/validation");
+const { assertDay, today } = require("../utils/dates");
 
 const MB = 1024 * 1024;
 const IMAGE_MAX = 3 * MB;
@@ -69,7 +74,19 @@ async function parseContent(body) {
     },
     programs: {
       visible: bool(b.programs?.visible),
-      items: list(b.programs?.items, 60).map((i) => ({ program: optionalId(i?.program), published: bool(i?.published), summary: str(i?.summary, 400) })).filter((i) => i.program),
+      items: list(b.programs?.items, 60).map((i, index) => ({
+        program: optionalId(i?.program), published: bool(i?.published), summary: str(i?.summary, 400),
+        imageId: optionalId(i?.imageId), imageAlt: str(i?.imageAlt, 160),
+        order: Number.isInteger(i?.order) && i.order >= 0 ? Math.min(i.order, 9999) : index,
+      })).filter((i) => i.program),
+    },
+    initiatives: {
+      visible: bool(b.initiatives?.visible),
+      items: list(b.initiatives?.items, 60).map((i, index) => ({
+        initiative: optionalId(i?.initiative), published: bool(i?.published), summary: str(i?.summary, 400),
+        imageId: optionalId(i?.imageId), imageAlt: str(i?.imageAlt, 160),
+        order: Number.isInteger(i?.order) && i.order >= 0 ? Math.min(i.order, 9999) : index,
+      })).filter((i) => i.initiative),
     },
     news: {
       visible: bool(b.news?.visible),
@@ -98,7 +115,12 @@ async function parseContent(body) {
     throw new AppError("أحد البرامج المختارة غير موجود", 400);
   }
   if (new Set(out.programs.items.map((i) => i.program)).size !== out.programs.items.length) throw new AppError("البرنامج مكرر في القائمة", 400);
-  const imageIds = [...new Set([out.hero.imageId, ...out.news.items.map((i) => i.imageId)].filter(Boolean))];
+  const initiativeIds = [...new Set(out.initiatives.items.map((i) => i.initiative))];
+  if (initiativeIds.length && (await Initiative.countDocuments({ _id: { $in: initiativeIds } })) !== initiativeIds.length) {
+    throw new AppError("إحدى المبادرات المختارة غير موجودة", 400);
+  }
+  if (new Set(out.initiatives.items.map((i) => i.initiative)).size !== out.initiatives.items.length) throw new AppError("المبادرة مكررة في القائمة", 400);
+  const imageIds = [...new Set([out.hero.imageId, ...out.news.items.map((i) => i.imageId), ...out.programs.items.map((i) => i.imageId), ...out.initiatives.items.map((i) => i.imageId)].filter(Boolean))];
   if (imageIds.length && (await SiteMedia.countDocuments({ _id: { $in: imageIds } })) !== imageIds.length) {
     throw new AppError("إحدى الصور غير موجودة. أعد رفعها", 400);
   }
@@ -112,6 +134,8 @@ function publishedImageIds(content) {
   const ids = [];
   if (content.hero?.visible && content.hero.imageId) ids.push(String(content.hero.imageId));
   if (content.news?.visible) (content.news.items || []).forEach((i) => { if (i.published && i.imageId) ids.push(String(i.imageId)); });
+  if (content.programs?.visible) (content.programs.items || []).forEach((i) => { if (i.published && i.imageId) ids.push(String(i.imageId)); });
+  if (content.initiatives?.visible) (content.initiatives.items || []).forEach((i) => { if (i.published && i.imageId) ids.push(String(i.imageId)); });
   return new Set(ids);
 }
 
@@ -128,7 +152,7 @@ async function publicPayload() {
   const image = (id) => (id && clean.has(String(id)) ? mediaUrl(id) : null);
   const data = {
     hero: content.hero?.visible ? { title: content.hero.title || "", subtitle: content.hero.subtitle || "", image: image(content.hero.imageId) } : null,
-    about: null, features: [], programs: [], news: [], faq: [], contact: null,
+    about: null, features: [], programs: [], initiatives: [], news: [], faq: [], contact: null,
     join: { enabled: content.join?.enabled !== false, intro: content.join?.intro || "" },
   };
   if (content.about?.visible && (content.about.text || content.about.vision || content.about.mission)) {
@@ -140,14 +164,27 @@ async function publicPayload() {
     const programs = await Program.find({ _id: { $in: items.map((i) => i.program) } })
       .select("name description audience deliveryMode startDate endDate status parentRegistration").lean();
     const byId = new Map(programs.map((p) => [String(p._id), p]));
-    data.programs = items.map((i) => {
+    data.programs = items.sort((a, b) => (a.order || 0) - (b.order || 0)).map((i) => {
       const p = byId.get(String(i.program));
       if (!p) return null;
       return {
         id: p._id, name: p.name, summary: i.summary || p.description || "", audience: p.audience || "",
         deliveryMode: p.deliveryMode || "in_person", startDate: p.startDate || null, endDate: p.endDate || null,
-        openForRegistration: isOpenForRegistration(p),
+        openForRegistration: isOpenForRegistration(p), image: image(i.imageId), imageAlt: i.imageAlt || p.name,
       };
+    }).filter(Boolean);
+  }
+  if (content.initiatives?.visible) {
+    const items = (content.initiatives.items || []).filter((i) => i.published);
+    const initiatives = await Initiative.find({ _id: { $in: items.map((i) => i.initiative) } })
+      .select("name description startDay endDay status").lean();
+    const byId = new Map(initiatives.map((row) => [String(row._id), row]));
+    data.initiatives = items.sort((a, b) => (a.order || 0) - (b.order || 0)).map((i) => {
+      const row = byId.get(String(i.initiative));
+      return row ? {
+        id: row._id, name: row.name, summary: i.summary || row.description || "", startDay: row.startDay,
+        endDay: row.endDay, status: row.status, image: image(i.imageId), imageAlt: i.imageAlt || row.name,
+      } : null;
     }).filter(Boolean);
   }
   if (content.news?.visible) {
@@ -193,7 +230,7 @@ exports.getMedia = catchAsync(async (req, res) => {
 // GET /api/site/content (إدارة المحتوى)
 exports.getContent = catchAsync(async (req, res) => {
   const content = await loadContent();
-  const ids = [content.hero?.imageId, ...(content.news?.items || []).map((i) => i.imageId)].filter(Boolean);
+  const ids = [content.hero?.imageId, ...(content.news?.items || []).map((i) => i.imageId), ...(content.programs?.items || []).map((i) => i.imageId), ...(content.initiatives?.items || []).map((i) => i.imageId)].filter(Boolean);
   const media = await SiteMedia.find({ _id: { $in: ids } }).select("scanStatus").lean();
   res.json({
     success: true,
@@ -211,7 +248,7 @@ exports.updateContent = catchAsync(async (req, res) => {
   const parsed = await parseContent(req.body);
   content.set({ ...parsed, updatedBy: req.user._id });
   await content.save();
-  const sections = ["hero", "about", "features", "programs", "news", "faq", "contact", "join"];
+  const sections = ["hero", "about", "features", "programs", "initiatives", "news", "faq", "contact", "join"];
   const changed = sections.filter((key) => JSON.stringify(audit.clean(before[key]) ?? null) !== JSON.stringify(audit.clean(content.toObject()[key]) ?? null));
   if (changed.length) {
     await audit.record(req.user, {
@@ -311,7 +348,7 @@ exports.createJoinRequest = catchAsync(async (req, res) => {
   try {
     request = await JoinRequest.create({
       number: await nextSequence("joinRequest"),
-      guardianName, phone, studentName, studentAge, gender, program, deliveryPreference, notes,
+      guardianName, phone, studentName, studentAge, gender, program, registrationType: program ? "program" : "regular", deliveryPreference, notes,
       history: [{ to: "new", byName: "الموقع العام" }],
     });
   } catch (error) {
@@ -337,9 +374,10 @@ exports.createJoinRequest = catchAsync(async (req, res) => {
 const requestView = (item) => ({
   _id: item._id, number: item.number, guardianName: item.guardianName, phone: item.phone, studentName: item.studentName,
   studentAge: item.studentAge ?? null, gender: item.gender || null, deliveryPreference: item.deliveryPreference,
+  registrationType: item.registrationType || (item.program ? "program" : "regular"),
   program: item.program ? { _id: item.program._id || item.program, name: item.program.name || null } : null,
   notes: item.notes || "", status: item.status, internalNote: item.internalNote || "", history: item.history || [],
-  createdAt: item.createdAt, updatedAt: item.updatedAt,
+  enrollmentResult: item.enrollmentResult || null, createdAt: item.createdAt, updatedAt: item.updatedAt,
 });
 
 // GET /api/site/join-requests?status=&q=&page=
@@ -376,6 +414,7 @@ exports.updateJoinRequest = catchAsync(async (req, res) => {
   const changes = [];
   if (body.status !== undefined) {
     if (!JOIN_STATUSES.includes(body.status)) throw new AppError("حالة الطلب غير صحيحة", 400);
+    if (body.status === "accepted" && item.status !== "accepted") throw new AppError("يتم القبول النهائي من خلال إسناد الطالب إلى حلقة أو مجموعة", 400, "ENROLLMENT_REQUIRED");
     if (body.status !== item.status) {
       // إعادة فتح طلب مع وجود طلب مفتوح آخر لنفس الرقم ممنوعة
       if (JoinRequest.OPEN_STATUSES.includes(body.status) && !item.open
@@ -404,6 +443,89 @@ exports.updateJoinRequest = catchAsync(async (req, res) => {
   }
   await item.populate("program", "name");
   res.json({ success: true, message: "تم تحديث الطلب", data: requestView(item.toObject()) });
+});
+
+async function availableEnrollmentTarget(item, targetId) {
+  const halaqa = await Halaqa.findOne({ _id: assertObjectId(targetId, "الحلقة أو المجموعة غير صحيحة"), active: true });
+  if (!halaqa) throw new AppError("الحلقة أو المجموعة غير نشطة أو غير موجودة", 400);
+  if (item.registrationType === "program") {
+    if (!item.program || String(halaqa.program) !== String(item.program)) throw new AppError("اختر مجموعة نشطة تابعة للبرنامج المطلوب", 400);
+    const program = await Program.findOne({ _id: item.program, status: { $in: ["open", "running"] } });
+    if (!program) throw new AppError("البرنامج لم يعد متاحًا للتسجيل", 400);
+    const [programCount, groupCount] = await Promise.all([
+      Enrollment.countDocuments({ program: program._id, status: { $in: ["awaiting_group", "enrolled", "suspended"] } }),
+      Enrollment.countDocuments({ group: halaqa._id, status: { $in: ["enrolled", "suspended"] } }),
+    ]);
+    if (program.capacity && programCount >= program.capacity) throw new AppError("اكتملت سعة البرنامج", 409);
+    if (halaqa.capacity && groupCount >= halaqa.capacity) throw new AppError("اكتملت سعة المجموعة", 409);
+  } else {
+    if (halaqa.program) throw new AppError("التسجيل العادي يتطلب حلقة غير تابعة لبرنامج", 400);
+    if (halaqa.capacity && await Student.countDocuments({ halaqa: halaqa._id, active: true }) >= halaqa.capacity) throw new AppError("اكتملت سعة الحلقة", 409);
+  }
+  return halaqa;
+}
+
+async function joinParent(item, body) {
+  if (body.parent) {
+    const parent = await User.findOne({ _id: assertObjectId(body.parent, "ولي الأمر غير صحيح"), role: "parent", active: true });
+    if (!parent) throw new AppError("ولي الأمر غير موجود أو غير نشط", 400);
+    return { parent, credentials: null };
+  }
+  const existing = await User.findOne({ phone: item.phone });
+  if (existing) {
+    if (existing.role !== "parent" || !existing.active) throw new AppError("رقم الطلب مرتبط بحساب غير صالح كولي أمر", 409);
+    return { parent: existing, credentials: null };
+  }
+  const temporaryPassword = generateTemporaryPassword();
+  const parent = new User({ name: item.guardianName, phone: item.phone, role: "parent" });
+  parent.issueTemporaryPassword(temporaryPassword);
+  await parent.save();
+  return { parent, credentials: { phone: parent.phone, temporaryPassword } };
+}
+
+async function joinStudent(item, parent, body) {
+  if (body.student) {
+    const student = await Student.findOne({ _id: assertObjectId(body.student, "الطالب غير صحيح"), parent: parent._id, active: true });
+    if (!student) throw new AppError("الطالب غير موجود ضمن أبناء ولي الأمر المحدد", 400);
+    return student;
+  }
+  const existing = await Student.findOne({ parent: parent._id, fullName: item.studentName, active: true });
+  if (existing) return existing;
+  if (!item.studentAge || !item.gender) throw new AppError("العمر والنوع مطلوبان لإنشاء طالب جديد، أو اختر طالبًا موجودًا", 400);
+  return Student.create({ fullName: item.studentName, age: item.studentAge, gender: item.gender, parent: parent._id });
+}
+
+// لا تتحول الحالة إلى accepted إلا بعد نجاح الإسناد. إعادة نفس الطلب آمنة ولا تكرر الحسابات أو العضوية.
+exports.enrollJoinRequest = catchAsync(async (req, res) => {
+  const item = await JoinRequest.findById(assertObjectId(req.params.id, "الطلب غير موجود"));
+  if (!item) throw new AppError("الطلب غير موجود", 404);
+  if (item.status === "accepted" && item.enrollmentResult?.student) return res.json({ success: true, message: "الطلب مسجل بالفعل", data: requestView(item.toObject()) });
+  if (["rejected", "archived"].includes(item.status)) throw new AppError("لا يمكن تسجيل طلب مرفوض أو مؤرشف", 400);
+  item.registrationType = item.program ? "program" : "regular"; // توافق الطلبات القديمة
+  const target = await availableEnrollmentTarget(item, req.body?.target);
+  const joinedAt = req.body?.joinedAt ? assertDay(req.body.joinedAt, "تاريخ الانضمام غير صحيح") : today();
+  const { parent, credentials } = await joinParent(item, req.body || {});
+  const student = await joinStudent(item, parent, req.body || {});
+  let enrollment = null;
+  if (item.registrationType === "program") {
+    enrollment = await Enrollment.findOne({ student: student._id, program: item.program, open: true });
+    if (enrollment && String(enrollment.group) !== String(target._id)) throw new AppError("الطالب مسجل بالفعل في مجموعة أخرى بهذا البرنامج", 409);
+    if (!enrollment) enrollment = await Enrollment.create({
+      student: student._id, program: item.program, group: target._id, status: "enrolled", joinedAt, source: "admin", requestedBy: req.user._id,
+      history: [{ by: req.user._id, byName: req.user.name, action: "join_request_accept", to: "enrolled", toGroup: target._id }],
+    });
+  } else if (String(student.halaqa || "") !== String(target._id)) {
+    student.halaqa = target._id;
+    await student.save();
+  }
+  item.history.push({ by: req.user._id, byName: req.user.name, from: item.status, to: "accepted", note: "تم الإسناد الفعلي" });
+  item.status = "accepted";
+  item.enrollmentResult = { student: student._id, parent: parent._id, halaqa: target._id, enrollment: enrollment?._id, joinedAt, completedAt: new Date(), completedBy: req.user._id };
+  await item.save();
+  await audit.record(req.user, { action: "site.join_request_enroll", entity: { type: "join_request", id: item._id, label: `طلب انضمام #${item.number}` }, summary: `قبول وإسناد طلب الانضمام #${item.number}`, meta: { student: student._id, parent: parent._id, halaqa: target._id, enrollment: enrollment?._id || null } });
+  await notify([{ user: parent._id, type: "join_request", key: `join_request:accepted:${item._id}`, title: "تم قبول طلب التسجيل", body: `تم تسجيل ${student.fullName} بنجاح`, link: "/dashboard" }]);
+  await item.populate("program", "name");
+  res.status(201).json({ success: true, message: "تم قبول الطلب وإسناد الطالب بنجاح", data: { request: requestView(item.toObject()), credentials } });
 });
 
 module.exports.publicPayload = publicPayload;

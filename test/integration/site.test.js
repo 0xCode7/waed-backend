@@ -14,6 +14,7 @@ const User = require("../../models/userModel");
 const JoinRequest = require("../../models/joinRequestModel");
 const Notification = require("../../models/notificationModel");
 const SiteMedia = require("../../models/siteMediaModel");
+const { Initiative } = require("../../models/initiativeModel");
 const site = require("../../controllers/siteController");
 
 before(h.start);
@@ -35,7 +36,8 @@ before(async () => {
   const type = await ProgramType.create({ name: "دورة تجويد" });
   const pPub = await Program.create({ name: "برنامج التجويد للصغار", description: "وصف البرنامج", type: type._id, deliveryMode: "online", status: "open", parentRegistration: true, requirements: "سري داخلي", teachers: [teacher._id] });
   const pHidden = await Program.create({ name: "برنامج غير منشور", type: type._id, status: "running" });
-  Object.assign(ctx, { admin, teacher, editor, parent, pPub, pHidden });
+  const initiative = await Initiative.create({ name: "مبادرة عامة", description: "وصف المبادرة", startDay: "2026-12-01", endDay: "2026-12-31", status: "active", createdBy: admin._id });
+  Object.assign(ctx, { admin, teacher, editor, parent, pPub, pHidden, initiative });
   for (const [key, phone] of [["A", "01000000071"], ["T", "01100000071"], ["E", "01100000072"], ["P", "01200000071"]]) {
     ctx[key] = (await h.login(phone)).token;
   }
@@ -76,8 +78,11 @@ describe("المحتوى العام", () => {
       hero: { visible: true, title: "مركز واعد", subtitle: "تعليم القرآن", imageId: ctx.imageId },
       about: { visible: false, text: "نص مخفي" },
       programs: { visible: true, items: [
-        { program: String(ctx.pPub._id), published: true, summary: "ملخص عام" },
+        { program: String(ctx.pPub._id), published: true, summary: "ملخص عام", imageId: ctx.imageId, imageAlt: "غلاف برنامج التجويد", order: 2 },
         { program: String(ctx.pHidden._id), published: false },
+      ] },
+      initiatives: { visible: true, items: [
+        { initiative: String(ctx.initiative._id), published: true, imageId: ctx.imageId, imageAlt: "غلاف المبادرة", order: 1 },
       ] },
       news: { visible: true, items: [
         { title: "خبر منشور", body: "تفاصيل", day: "2026-12-01", published: true },
@@ -95,8 +100,14 @@ describe("المحتوى العام", () => {
     assert.equal(pub.programs[0].name, "برنامج التجويد للصغار");
     assert.equal(pub.programs[0].summary, "ملخص عام");
     assert.equal(pub.programs[0].openForRegistration, true);
+    assert.equal(pub.programs[0].image, `/site/media/${ctx.imageId}`);
+    assert.equal(pub.programs[0].imageAlt, "غلاف برنامج التجويد");
     assert.equal(pub.programs[0].requirements, undefined);
     assert.equal(pub.programs[0].teachers, undefined);
+    assert.equal(pub.initiatives.length, 1);
+    assert.equal(pub.initiatives[0].name, "مبادرة عامة");
+    assert.equal(pub.initiatives[0].imageAlt, "غلاف المبادرة");
+    assert.equal(pub.initiatives[0].participants, undefined);
     assert.deepEqual(pub.news.map((n) => n.title), ["خبر منشور"]);
     assert.equal(pub.faq.length, 1);
     assert.equal(pub.contact.mapUrl, "");
@@ -185,7 +196,7 @@ describe("طلبات الانضمام", () => {
     assert.equal(list.status, 200);
     assert.ok(list.json.data.some((r) => r._id === ctx.requestId));
     // بعد الإغلاق يمكن إرسال طلب جديد لنفس الرقم
-    await api("PATCH", `/site/join-requests/${ctx.requestId}`, ctx.A, { status: "accepted" });
+    await api("PATCH", `/site/join-requests/${ctx.requestId}`, ctx.A, { status: "archived" });
     site.resetLimits();
     assert.equal((await api("POST", "/site/join-requests", null, valid, { ip: "10.9.0.6" })).status, 201);
     const AuditLog = require("../../models/auditLogModel");

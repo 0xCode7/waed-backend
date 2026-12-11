@@ -68,6 +68,12 @@ jobs:
             git fetch origin main
             git reset --hard ${{ github.sha }}
             npm ci --omit=dev
+            # أصول المصحف تُخزّن خارج checkout حتى تبقى عبر restart/deploy ولا يعاد تنزيلها.
+            export QURAN_MUSHAF_CACHE_DIR=/var/www/waed/shared/quran-mushaf-v1.1.1
+            mkdir -p "$QURAN_MUSHAF_CACHE_DIR/hafs-kfqc"
+            test -w "$QURAN_MUSHAF_CACHE_DIR"
+            available_kb=$(df -Pk "$QURAN_MUSHAF_CACHE_DIR" | awk 'NR==2 {print $4}')
+            [ "$available_kb" -ge 800000 ] || { echo "Insufficient VPS space for persistent Mushaf cache: ${available_kb}KB" >&2; exit 1; }
             pm2 restart waed-api --update-env
             pm2 save
             # تحقق أن الـAPI رجع يرد بعد إعادة التشغيل (يتصل بقاعدة البيانات قبل الاستماع فيحتاج ثواني).

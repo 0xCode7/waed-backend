@@ -4,7 +4,9 @@ const quran = require("../controllers/quranController");
 
 const router = express.Router();
 
-// المصحف متاح لكل الأدوار؛ نص المصحف ملفات ثابتة في الواجهة، والخادم يحفظ موضع القراءة فقط
+// أصول المصحف عامة وموقعة بالبصمة؛ موضع القراءة خاص بالمستخدم.
+router.get("/mushaf", quran.getMushafManifest);
+router.get("/mushaf/pages/:page/:extension", quran.getMushafPage);
 router.use(auth.protect);
 router.route("/position").get(quran.getPosition).put(quran.savePosition);
 

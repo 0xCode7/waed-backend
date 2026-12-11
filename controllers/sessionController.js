@@ -1,7 +1,7 @@
 // الجلسات التعليمية: فتح الجلسة، الحضور الجماعي، متابعة كل طالب، الواجبات، وإنهاء الجلسة.
 // الصلاحيات كلها هنا في الـBackend:
 // - القراءة: الإدارة، ومعلم الحلقة الحالي، ومشرفها الحالي.
-// - التعديل: الإدارة دائمًا، ومعلم الحلقة الحالي لجلساته خلال مدة التعديل (افتراضيًا 7 أيام). المشرف للقراءة فقط.
+// - التعديل: منشئ التقرير المعلم فقط؛ الإدارة لا تغيّر تقرير المعلم أو تقييماته.
 const mongoose = require("mongoose");
 const HalaqaReport = require("../models/halaqaReportModel");
 const FollowUp = require("../models/studentFollowUpModel");
@@ -38,7 +38,11 @@ async function loadSession(user, id) {
 
 // هل يستطيع المستخدم تعديل هذه الجلسة؟ مع السبب للعرض في الواجهة
 function editAccess(user, session, halaqa) {
-  if (user.role === "admin") return { canEdit: true };
+  if (user.role === "admin") {
+    return String(session.createdBy || "") === String(user._id)
+      ? { canEdit: true }
+      : { canEdit: false, reason: "تقرير المعلم للعرض فقط؛ اطلب تصحيحه من صاحبه" };
+  }
   if (user.role !== "teacher") return { canEdit: false, reason: "عرض فقط" };
   if (String(halaqa.teacher) !== String(user._id) || String(session.teacher) !== String(user._id)) {
     return { canEdit: false, reason: "هذه الجلسة سجّلها معلم آخر" };
@@ -161,6 +165,7 @@ exports.openSession = catchAsync(async (req, res) => {
     const session = await HalaqaReport.create({
       halaqa: halaqa._id,
       teacher: req.user.role === "teacher" ? req.user._id : halaqa.teacher,
+      createdBy: req.user._id,
       date: dateFromDay(day),
       day,
       status: "open",

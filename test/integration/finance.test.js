@@ -167,7 +167,20 @@ test("expenses, staff payouts, treasury and reports match expected numbers", asy
   ok(await api("PATCH", `/finance/payouts/${payouts[0].id}`, ctx.F, { adjustments: [{ label: "مكافأة", amount: 25 }] }));
   ok(await api("POST", `/finance/payouts/${payouts[0].id}/approve`, ctx.F, {}));
   ok(await api("PATCH", `/finance/payouts/${payouts[0].id}`, ctx.F, { adjustments: [] }), 400);
-  ok(await api("POST", `/finance/payouts/${payouts[0].id}/pay`, ctx.F, { day: "2026-11-28" }));
+  const paid = await api("POST", `/finance/payouts/${payouts[0].id}/pay`, ctx.F, { day: "2026-11-28", amount: 50, idempotencyKey: "salary-part-0001" });
+  ok(paid, 201);
+  assert.equal(paid.json.data.state, "partial");
+  assert.equal(paid.json.data.remaining, 75);
+  const duplicate = await api("POST", `/finance/payouts/${payouts[0].id}/pay`, ctx.F, { day: "2026-11-28", amount: 50, idempotencyKey: "salary-part-0001" });
+  ok(duplicate);
+  assert.equal(duplicate.json.duplicate, true);
+  const final = await api("POST", `/finance/payouts/${payouts[0].id}/pay`, ctx.F, { day: "2026-11-28", idempotencyKey: "salary-final-0002" });
+  ok(final, 201);
+  assert.equal(final.json.data.state, "paid");
+  const mine = await api("GET", "/finance/payouts/mine", ctx.T);
+  ok(mine);
+  assert.equal(mine.json.data[0].paid, 125);
+  ok(await api("GET", `/finance/payouts/payments/${paid.json.data.paymentId}/receipt`, ctx.T));
 
   const treasury = (await api("GET", "/finance/treasury?from=2026-11-01&to=2026-11-30", ctx.F)).json.data;
   // دفعات نوفمبر الفعالة: 500 (سارة) + 120 (خالد المصححة) = 620؛ مصروف 75.50؛ مستحق معلم 125

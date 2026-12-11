@@ -3,6 +3,103 @@ const QuranPosition = require("../models/quranPositionModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const { ayahCount } = require("../utils/quran");
+const crypto = require("crypto");
+const fs = require("fs/promises");
+const path = require("path");
+const manifest = require("../data/quran-mushaf-manifest.json");
+
+const MUSHAF_VERSION = "v1.1.1";
+const MUSHAF_ORIGIN = `https://cdn.quran.ws/svg/pages/${MUSHAF_VERSION}`;
+const MUSHAF_CACHE_LIMIT = 12;
+const mushafFiles = new Map(manifest.files.map((file) => [file.name, file]));
+const mushafCache = new Map();
+const pendingMushafFiles = new Map();
+const MUSHAF_DISK_DIR = process.env.QURAN_MUSHAF_CACHE_DIR || path.join(process.cwd(), "storage", "quran-mushaf-v1.1.1");
+
+const digest = (buffer) => crypto.createHash("sha256").update(buffer).digest("hex");
+
+async function verifiedDiskFile(name, expected) {
+  const target = path.join(MUSHAF_DISK_DIR, name);
+  try {
+    const buffer = await fs.readFile(target);
+    if (buffer.length === expected.bytes && digest(buffer) === expected.sha256) return buffer;
+    await fs.rm(target, { force: true });
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  return null;
+}
+
+async function downloadMushafFile(name, expected) {
+  const existing = await verifiedDiskFile(name, expected);
+  if (existing) return existing;
+  const response = await fetch(`${MUSHAF_ORIGIN}/${name}`, { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new AppError("تعذر تحميل صفحة المصحف الموثقة", 503);
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length !== expected.bytes || digest(buffer) !== expected.sha256) {
+    throw new AppError("فشل التحقق من سلامة صفحة المصحف", 502);
+  }
+  const target = path.join(MUSHAF_DISK_DIR, name);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await fs.writeFile(temporary, buffer, { flag: "wx", mode: 0o644 });
+    await fs.rename(temporary, target);
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => {});
+  }
+  return buffer;
+}
+
+function pageFile(page, extension) {
+  const value = Number(page);
+  if (!Number.isInteger(value) || value < 1 || value > 604) throw new AppError("رقم صفحة المصحف غير صحيح", 400);
+  return `hafs-kfqc/${String(value).padStart(3, "0")}.${extension}`;
+}
+
+async function verifiedMushafFile(name) {
+  if (mushafCache.has(name)) {
+    const value = mushafCache.get(name);
+    mushafCache.delete(name);
+    mushafCache.set(name, value);
+    return value;
+  }
+  const expected = mushafFiles.get(name);
+  if (!expected) throw new AppError("صفحة المصحف غير متاحة", 404);
+  if (!pendingMushafFiles.has(name)) pendingMushafFiles.set(name, downloadMushafFile(name, expected));
+  let buffer;
+  try { buffer = await pendingMushafFiles.get(name); } finally { pendingMushafFiles.delete(name); }
+  mushafCache.set(name, buffer);
+  if (mushafCache.size > MUSHAF_CACHE_LIMIT) mushafCache.delete(mushafCache.keys().next().value);
+  return buffer;
+}
+
+// صفحات مصحف المدينة (حفص، KFQC) تمر عبر خادم WAED وتتحقق من بصمة الإصدار قبل العرض.
+exports.getMushafPage = catchAsync(async (req, res) => {
+  const extension = req.params.extension;
+  if (!['svg', 'json'].includes(extension)) throw new AppError("نوع ملف المصحف غير صحيح", 404);
+  const name = pageFile(req.params.page, extension);
+  const buffer = await verifiedMushafFile(name);
+  res.set({
+    "Content-Type": extension === "svg" ? "image/svg+xml; charset=utf-8" : "application/json; charset=utf-8",
+    "Cache-Control": "public, max-age=604800, immutable",
+    "Cross-Origin-Resource-Policy": "cross-origin",
+    "X-Quran-Source": "KFGQPC-Madinah-Hafs",
+  });
+  res.send(buffer);
+});
+
+exports.getMushafManifest = (req, res) => res.json({
+  success: true,
+  data: {
+    edition: "Madinah Mushaf, Hafs, KFGQPC",
+    pages: 604,
+    version: MUSHAF_VERSION,
+    attribution: "King Fahd Glorious Quran Printing Complex; ayah polygons: quran-ws/quran-svg CC BY 4.0",
+    usage: "https://qurancomplex.gov.sa/mushaf-printing/",
+    cache: "persistent-verified-disk",
+  },
+});
 
 const view = (doc) => (doc ? { page: doc.page, surah: doc.surah ?? null, ayah: doc.ayah ?? null, updatedAt: doc.updatedAt } : null);
 

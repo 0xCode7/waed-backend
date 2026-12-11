@@ -7,6 +7,7 @@ const AppError = require("../utils/appError");
 const { assertObjectId } = require("../utils/validation");
 const { halaqaFieldScope } = require("../utils/scope");
 const { dayOf, today } = require("../utils/dates");
+const audit = require("../utils/audit");
 
 // نطاق المعلم يُحسب من الحلقات المسندة له "حاليًا" (Halaqa.teacher)، وليس من المعلم المخزن وقت إنشاء التقرير.
 // بكده المعلم السابق يفقد الوصول بعد نقل الحلقة، والمعلم الحالي يرى تاريخ حلقته.
@@ -16,9 +17,13 @@ const teacherHalaqaIds = async (user) => (await Halaqa.find({ teacher: user._id 
 const readScope = (user) => halaqaFieldScope(user);
 
 // التعديل: المعلم يعدّل فقط تقارير حلقاته الحالية التي سجلها هو (لا يعدّل سجل معلم سابق)
-const writeScope = async (user) => (user.role === "teacher"
-  ? { halaqa: { $in: await teacherHalaqaIds(user) }, teacher: user._id }
-  : {});
+const writeScope = async (user) => {
+  if (user.role !== "teacher") return { _id: null };
+  return {
+    halaqa: { $in: await teacherHalaqaIds(user) },
+    $or: [{ createdBy: user._id }, { createdBy: null, teacher: user._id }, { createdBy: { $exists: false }, teacher: user._id }],
+  };
+};
 
 const canUseHalaqa = async (user, halaqaId) => {
   const filter = { _id: assertObjectId(halaqaId, "الحلقة غير صحيحة") };
@@ -63,10 +68,12 @@ exports.createReport = catchAsync(async (req, res) => {
     halaqa: halaqa._id,
     // من سجّل الجلسة: المعلم نفسه، أو معلم الحلقة لو سجلتها الإدارة
     teacher: req.user.role === "teacher" ? req.user._id : halaqa.teacher,
+    createdBy: req.user._id,
     date,
     generalTopic,
     generalNotes,
   });
+  await audit.record(req.user, { action: "report.create", entity: { type: "halaqa_report", id: report._id }, summary: `إنشاء تقرير حلقة ليوم ${day}` });
   res.status(201).json({ success: true, data: report });
 });
 
@@ -79,6 +86,7 @@ exports.updateReport = catchAsync(async (req, res) => {
   });
   const report = await HalaqaReport.findOneAndUpdate(filter, updates, { returnDocument: "after", runValidators: true });
   if (!report) throw new AppError("التقرير غير موجود أو ليس لديك صلاحية", 404);
+  await audit.record(req.user, { action: "report.update", entity: { type: "halaqa_report", id: report._id }, summary: "تعديل تقرير المعلم", changes: Object.keys(updates).map((field) => ({ field })) });
   res.json({ success: true, data: report });
 });
 
@@ -104,5 +112,30 @@ exports.saveFollowUp = catchAsync(async (req, res) => {
     { ...updates, report: report._id, student: student._id },
     { returnDocument: "after", upsert: true, runValidators: true },
   );
+  await audit.record(req.user, { action: "report.follow_up", entity: { type: "halaqa_report", id: report._id }, summary: "تحديث متابعة طالب في تقرير المعلم", meta: { student: student._id } });
   res.status(201).json({ success: true, data: followUp });
+});
+
+// الملاحظات الإدارية/الإشرافية منفصلة تمامًا عن متن تقرير المعلم.
+exports.addReviewNote = catchAsync(async (req, res) => {
+  const filter = { ...(await readScope(req.user)), _id: assertObjectId(req.params.id) };
+  const report = await HalaqaReport.findOne(filter);
+  if (!report) throw new AppError("التقرير غير موجود أو ليس لديك صلاحية", 404);
+  const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+  if (!text || text.length > 1000) throw new AppError("الملاحظة مطلوبة وبحد أقصى 1000 حرف", 400);
+  const requested = req.body?.requestCorrection === true;
+  report.reviewNotes.push({ by: req.user._id, byName: req.user.name, kind: requested ? "correction_request" : req.user.role === "supervisor" ? "supervisory" : "administrative", text });
+  if (requested) report.correctionStatus = "requested";
+  await report.save();
+  await audit.record(req.user, { action: requested ? "report.correction_request" : "report.review_note", entity: { type: "halaqa_report", id: report._id }, summary: requested ? "طلب تصحيح تقرير المعلم" : "إضافة ملاحظة مستقلة على التقرير" });
+  res.status(201).json({ success: true, data: { correctionStatus: report.correctionStatus, reviewNotes: report.reviewNotes } });
+});
+
+exports.resolveCorrection = catchAsync(async (req, res) => {
+  const report = await HalaqaReport.findOne({ ...(await writeScope(req.user)), _id: assertObjectId(req.params.id), correctionStatus: "requested" });
+  if (!report) throw new AppError("التقرير غير موجود أو لا يوجد طلب تصحيح صالح", 404);
+  report.correctionStatus = "resolved";
+  await report.save();
+  await audit.record(req.user, { action: "report.correction_resolved", entity: { type: "halaqa_report", id: report._id }, summary: "اعتماد إتمام تصحيح التقرير بواسطة صاحبه" });
+  res.json({ success: true });
 });
