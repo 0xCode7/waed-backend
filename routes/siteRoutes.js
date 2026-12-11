@@ -15,6 +15,7 @@ router.route("/content").get(...manage, site.getContent).put(...manage, site.upd
 router.post("/media", ...manage, express.raw({ type: () => true, limit: "4mb" }), site.uploadMedia);
 router.get("/media/:id/preview", ...manage, site.previewMedia);
 router.get("/join-requests", ...manage, site.listJoinRequests);
+router.post("/join-requests/:id/enroll", ...manage, site.enrollJoinRequest);
 router.patch("/join-requests/:id", ...manage, site.updateJoinRequest);
 
 module.exports = router;

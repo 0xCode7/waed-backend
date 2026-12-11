@@ -12,12 +12,22 @@ const joinRequestSchema = new mongoose.Schema({
   studentAge: { type: Number, min: 3, max: 80 },
   gender: { type: String, enum: ["male", "female"] },
   program: { type: mongoose.Schema.Types.ObjectId, ref: "Program", default: null },
+  registrationType: { type: String, enum: ["regular", "program"], required: true, default: "regular" },
   deliveryPreference: { type: String, enum: ["in_person", "online", "any"], default: "any" },
   notes: { type: String, trim: true, maxlength: 500 },
   status: { type: String, enum: JOIN_STATUSES, default: "new" },
   // true طالما الطلب مفتوح — يمنع تكرار طلب مفتوح لنفس الرقم
   open: { type: Boolean, default: true },
   internalNote: { type: String, trim: true, maxlength: 1000 },
+  enrollmentResult: {
+    student: { type: mongoose.Schema.Types.ObjectId, ref: "Student" },
+    parent: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    halaqa: { type: mongoose.Schema.Types.ObjectId, ref: "Halaqa" },
+    enrollment: { type: mongoose.Schema.Types.ObjectId, ref: "Enrollment" },
+    joinedAt: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+    completedAt: Date,
+    completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  },
   history: [{
     _id: false,
     at: { type: Date, default: Date.now },
