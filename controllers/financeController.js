@@ -658,6 +658,20 @@ const viewPayout = (p) => ({
   state: p.state, status: p.status, paidDay: p.paidDay || null, method: p.method || null, voidReason: p.voidReason || null,
 });
 
+async function payoutViews(items, { includeVoided = false } = {}) {
+  const payments = await StaffPayoutPayment.find({
+    payout: { $in: items.map((item) => item._id) },
+    ...(includeVoided ? {} : { status: "active" }),
+  }).sort({ day: -1, createdAt: -1 }).lean();
+  const grouped = new Map();
+  payments.forEach((payment) => {
+    const key = String(payment.payout);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push({ id: payment._id, day: payment.day, amount: money(payment.amountMinor), method: payment.method, treasury: payment.treasury || null, status: payment.status, voidReason: payment.voidReason || null });
+  });
+  return items.map((item) => ({ ...viewPayout(item), payments: grouped.get(String(item._id)) || [] }));
+}
+
 // POST /api/finance/payouts/compute { periodKey } → مسودات لمن له قاعدة فعالة (لا يكرر الموجود)
 exports.computePayouts = catchAsync(async (req, res) => {
   const periodKey = req.body?.periodKey;
@@ -695,13 +709,13 @@ exports.listPayouts = catchAsync(async (req, res) => {
   if (typeof req.query.periodKey === "string" && PERIOD_RE.test(req.query.periodKey)) filter.periodKey = req.query.periodKey;
   if (req.query.status !== "all") filter.status = "active";
   const items = await StaffPayout.find(filter).populate("user", "name role").sort({ periodKey: -1, createdAt: -1 }).limit(1000).lean();
-  res.json({ success: true, data: items.map(viewPayout) });
+  res.json({ success: true, data: await payoutViews(items, { includeVoided: req.query.status === "all" }) });
 });
 
 // المعلم أو المشرف يرى حسابه فقط، ولا يحتاج صلاحية finance.
 exports.myPayouts = catchAsync(async (req, res) => {
   const items = await StaffPayout.find({ user: req.user._id, status: "active" }).sort({ periodKey: -1 }).limit(120).lean();
-  res.json({ success: true, data: items.map(viewPayout) });
+  res.json({ success: true, data: await payoutViews(items) });
 });
 
 exports.getPayoutReceipt = catchAsync(async (req, res) => {
