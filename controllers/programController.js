@@ -93,7 +93,7 @@ async function programFilterFor(user) {
   const field = user.role === "teacher" ? "teacher" : "supervisor";
   const listField = user.role === "teacher" ? "teachers" : "supervisors";
   const viaGroups = await Halaqa.distinct("program", { [field]: user._id, program: { $ne: null } });
-  return { $or: [{ [listField]: user._id }, { _id: { $in: viaGroups } }] };
+  return { $or: [{ [listField]: user._id }, { _id: { $in: viaGroups } }, { contextualMembers: { $elemMatch: { user: user._id } } }] };
 }
 
 // الوصول: full = إدارة أو مسند للبرنامج كله، وإلا فقط مجموعاته
@@ -179,6 +179,20 @@ async function programValues(body, existing) {
   const capacity = positiveInt(body.capacity, 5000, "السعة");
   if (capacity !== undefined) values.capacity = capacity;
   if (body.parentRegistration !== undefined) values.parentRegistration = Boolean(body.parentRegistration);
+  if (body.audiences !== undefined) {
+    const allowed = ['student','teacher','supervisor','parent','admin','all'];
+    if (!Array.isArray(body.audiences) || !body.audiences.length || body.audiences.some((x) => !allowed.includes(x))) throw new AppError("الفئات المستهدفة غير صحيحة", 400);
+    values.audiences = [...new Set(body.audiences)];
+  }
+  if (body.registrationMode !== undefined) { if (!['direct','request','assignment'].includes(body.registrationMode)) throw new AppError("طريقة التسجيل غير صحيحة", 400); values.registrationMode = body.registrationMode; }
+  if (body.pricing !== undefined) { if (!['free','paid'].includes(body.pricing)) throw new AppError("نوع الرسوم غير صحيح", 400); values.pricing = body.pricing; }
+  if (body.fee !== undefined) { const fee = Number(body.fee); if (!Number.isFinite(fee) || fee < 0) throw new AppError("قيمة الرسوم غير صحيحة", 400); values.fee = fee; }
+  if (body.contextualMembers !== undefined) {
+    if (!Array.isArray(body.contextualMembers) || body.contextualMembers.length > 500) throw new AppError("مشاركو البرنامج غير صحيحين", 400);
+    const roles = ['participant','trainer','supervisor']; const ids = [...new Set(body.contextualMembers.map((x) => assertObjectId(x.user, "المشارك غير صحيح")))];
+    if (await User.countDocuments({ _id: { $in: ids }, active: true }) !== ids.length) throw new AppError("أحد المشاركين غير موجود أو معطل", 400);
+    values.contextualMembers = body.contextualMembers.map((x) => { if (!roles.includes(x.role)) throw new AppError("الدور السياقي غير صحيح", 400); return { user: x.user, role: x.role, required: Boolean(x.required), progress: Number(x.progress) || 0 }; });
+  }
   const teachers = await ensureUsers(body.teachers, "teacher", "المعلم");
   const supervisors = await ensureUsers(body.supervisors, "supervisor", "المشرف");
   if (teachers !== undefined) values.teachers = teachers;

@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 
 // التكريم: فارس الحلقة / فارس الشهر / تكريم مخصص. لا يُحذف أي سجل — الإلغاء حالة.
 // النشر داخل المنصة فقط (ولي الأمر والطالب)؛ لا يوجد عرض عام للتكريمات.
-const AWARD_TYPES = ["halaqa_knight", "month_knight", "custom"];
+const AWARD_TYPES = ["halaqa_knight", "month_knight", "first_attendee", "initiative", "custom"];
 const AWARD_STATUSES = ["draft", "approved", "published", "cancelled"];
 const TEMPLATE_IDS = ["classic", "modern", "crescent", "minimal"];
 const PALETTES = ["teal", "gold", "night", "emerald"];
@@ -21,6 +21,10 @@ const awardSchema = new mongoose.Schema({
   // لقطة الترشيح وقت الاختيار (الدرجة والتفصيل والأسباب) — لا تتغير لاحقًا بصمت
   scoreSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
   reason: { type: String, trim: true, maxlength: 300 },
+  nominationSource: { type: String, enum: ['manual','trusted_attendance','points_rule','initiative'], default: 'manual' },
+  evidenceReliable: { type: Boolean, default: false },
+  adjustmentReason: { type: String, trim: true, maxlength: 300 },
+  photoConsentVerified: { type: Boolean, default: false },
   status: { type: String, enum: AWARD_STATUSES, default: "draft" },
   // منع التكرار: نوع + حلقة (أو المركز) + الفترة لغير الملغى ولغير المخصص. يُزال عند الإلغاء.
   uniqueKey: { type: String, default: undefined },

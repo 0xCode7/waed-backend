@@ -1,0 +1,26 @@
+const mongoose = require('mongoose');
+const { Schema } = mongoose;
+const O = Schema.Types.ObjectId;
+
+const formField = new Schema({ key: { type: String, required: true, trim: true }, label: { type: String, required: true, trim: true }, type: { type: String, enum: ['text','number','boolean','choice','rating','checklist'], required: true }, required: { type: Boolean, default: false }, options: [String], weight: { type: Number, min: 0, default: 0 }, min: Number, max: Number, allowNA: { type: Boolean, default: false }, order: { type: Number, default: 0 } }, { _id: false });
+const section = new Schema({ title: { type: String, required: true }, order: { type: Number, default: 0 }, fields: [formField] }, { _id: false });
+const formTemplateSchema = new Schema({ name: { type: String, required: true, trim: true }, purpose: { type: String, enum: ['pre_session','post_session','supervision','general'], default: 'general' }, status: { type: String, enum: ['draft','published','archived'], default: 'draft' }, mandatory: { type: Boolean, default: false }, audience: [{ type: String, enum: ['teacher','supervisor','halaqa','program'] }], currentVersion: { type: Number, default: 1 }, versions: [{ version: Number, sections: [section], publishedAt: Date }], createdBy: { type: O, ref: 'User', required: true } }, { timestamps: true });
+formTemplateSchema.index({ status: 1, purpose: 1 });
+
+const formResponseSchema = new Schema({ template: { type: O, ref: 'FormTemplate', required: true }, version: { type: Number, required: true }, respondent: { type: O, ref: 'User', required: true }, subject: { kind: { type: String, enum: ['user','halaqa','session','program'] }, id: O }, answers: [{ key: String, value: Schema.Types.Mixed, na: Boolean }], score: Number, submittedAt: { type: Date, default: Date.now } }, { timestamps: true });
+
+const listeningSchema = new Schema({ student: { type: O, ref: 'Student', required: true }, halaqa: { type: O, ref: 'Halaqa', required: true }, assignedBy: { type: O, ref: 'User', required: true }, reciter: { type: String, required: true }, reciterName: String, style: { type: String, enum: ['murattal','muallim'], default: 'murattal' }, surah: { type: Number, min: 1, max: 114, required: true }, fromAyah: { type: Number, min: 1, required: true }, toAyah: { type: Number, min: 1, required: true }, repeats: { type: Number, min: 1, max: 100, default: 1 }, completedRepeats: { type: Number, min: 0, default: 0 }, currentAyah: Number, currentTime: { type: Number, min: 0, default: 0 }, dueAt: Date, completedAt: Date, idempotencyKey: String }, { timestamps: true });
+listeningSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
+listeningSchema.index({ student: 1, dueAt: 1 });
+
+const supervisionSchema = new Schema({ supervisor: { type: O, ref: 'User', required: true }, teacher: { type: O, ref: 'User', required: true }, halaqa: { type: O, ref: 'Halaqa' }, session: { type: O, ref: 'HalaqaReport' }, program: { type: O, ref: 'Program' }, mode: { type: String, enum: ['field','online'], required: true }, formResponse: { type: O, ref: 'FormResponse' }, observations: String, recommendations: String, internalNotes: String, visibleToTeacher: String, improvement: [{ action: String, owner: { type: O, ref: 'User' }, dueAt: Date, status: { type: String, enum: ['open','done'], default: 'open' } }] }, { timestamps: true });
+
+const automationRuleSchema = new Schema({ name: { type: String, required: true }, enabled: { type: Boolean, default: false }, event: { type: String, enum: ['session.completed','student_report.approved','attendance.completed','evaluation.approved','initiative.ended','program.completed','award.approved'], required: true }, action: { type: String, enum: ['listening.create','notification.send','summary.publish','private_report.send','award.nominate','supervision_task.create'], required: true }, config: Schema.Types.Mixed, createdBy: { type: O, ref: 'User', required: true } }, { timestamps: true });
+const automationRunSchema = new Schema({ rule: { type: O, ref: 'AutomationRule', required: true }, eventId: { type: String, required: true }, status: { type: String, enum: ['pending','running','succeeded','failed'], default: 'pending' }, attempts: { type: Number, default: 0 }, error: String, result: Schema.Types.Mixed }, { timestamps: true });
+automationRunSchema.index({ rule: 1, eventId: 1 }, { unique: true });
+
+module.exports = {
+  FormTemplate: mongoose.model('FormTemplate', formTemplateSchema), FormResponse: mongoose.model('FormResponse', formResponseSchema),
+  ListeningAssignment: mongoose.model('ListeningAssignment', listeningSchema), SupervisionVisit: mongoose.model('SupervisionVisit', supervisionSchema),
+  AutomationRule: mongoose.model('AutomationRule', automationRuleSchema), AutomationRun: mongoose.model('AutomationRun', automationRunSchema),
+};

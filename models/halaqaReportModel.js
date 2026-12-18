@@ -21,6 +21,8 @@ const halaqaReportSchema = new mongoose.Schema({
   completedAt: { type: Date },
   completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   correctionStatus: { type: String, enum: ["none", "requested", "resolved"], default: "none" },
+  attendanceCompletedAt: Date,
+  attendanceMethod: { type: String, enum: ['individual_arrival','bulk','imported'], default: 'bulk' },
   reviewNotes: [{
     _id: false,
     at: { type: Date, default: Date.now },
