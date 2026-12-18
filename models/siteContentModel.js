@@ -71,6 +71,10 @@ const siteContentSchema = new Schema({
     enabled: { type: Boolean, default: true },
     intro: text(500),
   },
+  services: {
+    visible: { type: Boolean, default: true },
+    items: [{ _id: false, key: { type: String, enum: ["quran","listen","qibla","prayer","adhkar","hijri","khatma","tasbeeh"], required: true }, visible: { type: Boolean, default: true }, order: { type: Number, min: 0, max: 99, default: 0 } }],
+  },
   updatedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
 }, { timestamps: true });
 
