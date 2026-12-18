@@ -4,7 +4,7 @@ const clock = require("../utils/clock");
 const { ObjectId } = mongoose.Schema.Types;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-const METHODS = ["photo", "audio", "declaration"];
+const METHODS = ["photo", "audio", "declaration", "text", "choice", "number", "attachment"];
 const ENTRY_STATUSES = ["approved", "pending", "flagged", "rejected"];
 
 // مبادرة تربوية قابلة لإعادة الاستخدام (أولها رجال الفجر). كل الأوقات بتوقيت المبادرة ويحسبها الخادم.
@@ -12,6 +12,13 @@ const initiativeSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, maxlength: 80 },
   description: { type: String, trim: true, maxlength: 1000 },
   preset: { type: String, enum: ["fajr", null], default: null },
+  template: { type: String, enum: ["quran_wird", null], default: null },
+  frequency: { type: String, enum: ["daily", "weekly", "once"], default: "daily" },
+  targetAudiences: [{ type: String, enum: ['student','teacher','supervisor','parent','admin','all'] }],
+  linkedTo: { kind: { type: String, enum: ['lesson','program','halaqa', null], default: null }, id: { type: ObjectId, default: null } },
+  closesAt: Date,
+  maxEntries: { type: Number, min: 1, max: 1000, default: 1 },
+  formFields: [{ key: String, label: String, type: { type: String, enum: ['confirm','text','choice','number','audio','photo','attachment'] }, required: Boolean, options: [String] }],
   startDay: { type: String, required: true, match: DAY },
   endDay: { type: String, required: true, match: DAY },
   halaqas: [{ type: ObjectId, ref: "Halaqa" }],
@@ -35,7 +42,7 @@ const initiativeSchema = new mongoose.Schema({
     },
   },
   mediaRetentionDays: { type: Number, min: 1, max: 90, default: 14 },
-  leaderboard: { shortNames: { type: Boolean, default: true } },
+  leaderboard: { enabled: { type: Boolean, default: false }, mode: { type: String, enum: ['individual','halaqa'], default: 'individual' }, shortNames: { type: Boolean, default: true } },
   status: { type: String, enum: ["draft", "active", "ended"], default: "draft" },
   createdBy: { type: ObjectId, ref: "User" },
 }, { timestamps: true });
