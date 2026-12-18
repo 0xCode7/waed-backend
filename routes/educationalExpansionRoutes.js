@@ -1,7 +1,9 @@
 const express = require('express');
 const auth = require('../controllers/authController'); const c = require('../controllers/educationalExpansionController');
-const r = express.Router(); r.use(auth.protect);
+const r = express.Router();
+// بيانات عامة آمنة ومحددة المصدر؛ لا تعمل كوكيل ولا تكشف بيانات تعليمية.
 r.get('/audio/reciters', c.audioCatalog); r.get('/audio/track', c.audioTrack);
+r.use(auth.protect);
 r.route('/listening').get(c.listListening).post(auth.allowTo('admin','teacher','supervisor'), c.createListening); r.patch('/listening/:id/progress', c.progressListening);
 r.route('/forms').get(c.listForms).post(auth.allowTo('admin'), c.createForm); r.patch('/forms/:id', auth.allowTo('admin'), c.updateForm); r.post('/forms/:id/responses', c.submitForm);
 r.route('/supervision').get(auth.allowTo('admin','supervisor'), c.listVisits).post(auth.allowTo('supervisor'), c.createVisit);
