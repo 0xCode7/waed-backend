@@ -13,6 +13,7 @@ router.route("/:id")
   .get(auth.allowTo("admin", "teacher", "supervisor"), sessions.getSession)
   .patch(auth.allowTo("admin", "teacher"), sessions.updateSession);
 router.put("/:id/attendance", auth.allowTo("admin", "teacher"), sessions.saveAttendance);
+router.post("/:id/arrivals", auth.allowTo("admin", "teacher"), sessions.recordArrival);
 router.put("/:id/students/:studentId", auth.allowTo("admin", "teacher"), sessions.saveStudentRecord);
 router.post("/:id/homework", auth.allowTo("admin", "teacher"), sessions.assignBulkHomework);
 

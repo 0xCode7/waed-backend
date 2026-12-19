@@ -17,9 +17,12 @@ const { escapeRegex } = require("../utils/accounts");
 const {
   DEFAULT_CRITERIA, CRITERIA_LABELS, normalizeCriteria, scoreGroup, rank,
 } = require("../utils/awardScoring");
+const { rankFirstAttendees } = require("../utils/firstAttendee");
 
 const SETTING_KEY = "awards.criteria";
-const TYPE_TITLES = { halaqa_knight: "فارس الحلقة", month_knight: "فارس الشهر", custom: "تكريم" };
+const TYPE_TITLES = { halaqa_knight: "فارس الحلقة", month_knight: "فارس الشهر", first_attendee: "أول الحاضرين", custom: "تكريم" };
+const TEMPLATE_SETTING_KEY = "awards.templates";
+const DEFAULT_TEMPLATES = { male: { id: "classic", palette: "teal" }, female: { id: "classic", palette: "teal" } };
 const STATUS_LABELS = { draft: "مسودة", approved: "معتمد", published: "منشور", cancelled: "ملغى" };
 
 async function loadCriteria() {
@@ -74,6 +77,20 @@ async function scoreHalaqa(halaqa, from, to, criteria) {
   ).map((candidate) => ({ ...candidate, sessions: sessionIds.length }));
 }
 
+// أول الحاضرين: الجلسات المكتملة بتسجيل وصول فردي فقط، والوصول الموثّق (arrivedAt) مع حضور أو تأخر
+async function firstAttendeeFor(halaqas, from, to) {
+  const sessions = await HalaqaReport.find({ halaqa: { $in: halaqas.map((h) => h._id) }, day: { $gte: from, $lte: to }, status: "completed", attendanceMethod: "individual_arrival" }).select("_id halaqa").lean();
+  const arrivals = sessions.length ? await FollowUp.find({ report: { $in: sessions.map((s) => s._id) }, arrivedAt: { $exists: true }, attendance: { $in: ["present", "late"] } }).select("report student arrivedAt").lean() : [];
+  const ids = [...new Set([...(await Student.find({ halaqa: { $in: halaqas.map((h) => h._id) }, active: true }).distinct("_id")).map(String), ...arrivals.map((a) => String(a.student))])];
+  const students = await Student.find({ _id: { $in: ids }, active: true }).select("fullName halaqa").lean();
+  const names = new Map(halaqas.map((h) => [String(h._id), h.name]));
+  return rankFirstAttendees(
+    students.map((s) => ({ id: String(s._id), name: s.fullName, halaqa: s.halaqa ? { id: String(s.halaqa), name: names.get(String(s.halaqa)) || null } : null })),
+    sessions.map((s) => ({ id: s._id })),
+    arrivals.map((a) => ({ session: a.report, student: a.student, arrivedAt: a.arrivedAt })),
+  );
+}
+
 async function nominate({ type, from, to, halaqa }) {
   const criteria = await loadCriteria();
   let halaqas;
@@ -84,6 +101,7 @@ async function nominate({ type, from, to, halaqa }) {
   } else {
     halaqas = await Halaqa.find({ active: true }).select("name").lean();
   }
+  if (type === "first_attendee") return { type, period: { from, to }, halaqa, criteria: null, method: "verified_arrival", ...(await firstAttendeeFor(halaqas, from, to)) };
   const all = (await Promise.all(halaqas.map((h) => scoreHalaqa(h, from, to, criteria)))).flat();
   // على مستوى المركز: الطالب يظهر مرة واحدة (أفضل نتيجة له لو انتقل بين حلقات)
   const best = new Map();
@@ -180,6 +198,37 @@ const cleanText = (value, max, label) => {
   return text || undefined;
 };
 
+// ===== قوالب التكريم الافتراضية للبنين والبنات =====
+async function loadTemplates() {
+  const doc = await Setting.findOne({ key: TEMPLATE_SETTING_KEY }).lean();
+  const value = doc?.value || {};
+  const pick = (g) => ({
+    id: Award.TEMPLATE_IDS.includes(value[g]?.id) ? value[g].id : DEFAULT_TEMPLATES[g].id,
+    palette: Award.PALETTES.includes(value[g]?.palette) ? value[g].palette : DEFAULT_TEMPLATES[g].palette,
+  });
+  return { male: pick("male"), female: pick("female") };
+}
+
+// GET /api/awards/template-settings
+exports.getTemplateSettings = catchAsync(async (req, res) => {
+  res.json({ success: true, data: { ...(await loadTemplates()), templates: Award.TEMPLATE_IDS, palettes: Award.PALETTES } });
+});
+
+// PUT /api/awards/template-settings { male: { id, palette }, female: { id, palette } }
+exports.updateTemplateSettings = catchAsync(async (req, res) => {
+  const before = await loadTemplates();
+  const value = {};
+  for (const g of ["male", "female"]) {
+    const input = req.body?.[g] || {};
+    if (!Award.TEMPLATE_IDS.includes(input.id)) throw new AppError("القالب غير صحيح", 400);
+    if (!Award.PALETTES.includes(input.palette)) throw new AppError("الألوان غير مسموحة", 400);
+    value[g] = { id: input.id, palette: input.palette };
+  }
+  await Setting.findOneAndUpdate({ key: TEMPLATE_SETTING_KEY }, { value, updatedBy: req.user._id }, { upsert: true });
+  await audit.record(req.user, { action: "award.templates", entity: { type: "setting", label: "قوالب التكريم" }, summary: "تعديل قوالب التكريم الافتراضية للبنين والبنات", changes: audit.diff(before, value, ["male", "female"]) });
+  res.json({ success: true, message: "تم حفظ القوالب", data: { ...value, templates: Award.TEMPLATE_IDS, palettes: Award.PALETTES } });
+});
+
 // GET /api/awards/criteria
 exports.getCriteria = catchAsync(async (req, res) => {
   res.json({ success: true, data: { ...(await loadCriteria()), defaults: DEFAULT_CRITERIA, labels: CRITERIA_LABELS } });
@@ -232,7 +281,7 @@ exports.createAward = catchAsync(async (req, res) => {
   const { type, from, to, halaqa } = parseRequest(body);
   const method = body.method === "manual" || type === "custom" ? "manual" : "auto";
   const studentId = assertObjectId(String(body.studentId || ""), "اختر الطالب");
-  const student = await Student.findOne({ _id: studentId, active: true }).select("fullName halaqa").lean();
+  const student = await Student.findOne({ _id: studentId, active: true }).select("fullName halaqa gender").lean();
   if (!student) throw new AppError("الطالب غير موجود أو غير نشط", 404);
   const title = cleanText(body.title, 80, "عنوان التكريم") || (type === "custom" ? null : TYPE_TITLES[type]);
   if (!title) throw new AppError("اكتب عنوان التكريم المخصص", 400);
@@ -253,7 +302,8 @@ exports.createAward = catchAsync(async (req, res) => {
   const award = new Award({
     type, title, halaqa, period: { from, to }, student: studentId, method, scoreSnapshot: snapshot, reason,
     uniqueKey: uniqueKeyOf(type, halaqa, from, to),
-    template: parseTemplate(body.template, {}) || undefined,
+    // بدون تصميم صريح: قالب الإدارة الافتراضي حسب نوع الطالب (بنين/بنات)
+    template: parseTemplate(body.template, {}) || (await loadTemplates())[student.gender === "female" ? "female" : "male"],
     createdBy: req.user._id,
   });
   pushHistory(award, req.user, "create", method === "auto" ? "ترشيح تلقائي" : "اختيار يدوي");

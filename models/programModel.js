@@ -24,7 +24,12 @@ const programSchema = new mongoose.Schema({
   pricing: { type: String, enum: ['free','paid'], default: 'free' },
   fee: { type: Number, min: 0, default: 0 },
   content: [{ title: { type: String, required: true }, kind: { type: String, enum: ['text','video','link','file','quran_session','assignment','quiz'] }, body: String, url: String, order: Number, required: Boolean }],
-  contextualMembers: [{ user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, role: { type: String, enum: ['participant','trainer','supervisor'] }, required: { type: Boolean, default: false }, progress: { type: Number, min: 0, max: 100, default: 0 } }],
+  // مشاركة الموظفين (معلم/مشرف) في البرامج التدريبية. الحقول بعد progress إضافية (Phase 06.3) ولها قيم افتراضية آمنة للسجلات القديمة.
+  contextualMembers: [{
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, role: { type: String, enum: ['participant','trainer','supervisor'] }, required: { type: Boolean, default: false }, progress: { type: Number, min: 0, max: 100, default: 0 },
+    status: { type: String, enum: ['enrolled','completed','withdrawn'], default: 'enrolled' }, enrolledAt: Date, completedAt: Date,
+    outcome: { rating: { type: Number, min: 1, max: 5 }, notes: { type: String, trim: true, maxlength: 500 } },
+  }],
   certificate: { enabled: { type: Boolean, default: false }, approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' } },
   goal: { type: String, trim: true, maxlength: 500 },
   deliveryMode: { type: String, enum: DELIVERY_MODES, default: "in_person" },
