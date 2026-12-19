@@ -128,6 +128,7 @@ const serializeSession = (session, halaqa, extra = {}) => ({
   completedAt: session.completedAt || null,
   // مجموعات البرامج الأونلاين: رابط الجلسة أو رابط المجموعة (للمعلم/المشرف/الإدارة ضمن النطاق فقط)
   deliveryMode: halaqa.deliveryMode || "in_person",
+  attendanceMethod: session.attendanceMethod || "bulk",
   meetingLink: session.meetingLink || halaqa.meetingLink || null,
   ...extra,
 });
@@ -304,6 +305,31 @@ exports.saveAttendance = catchAsync(async (req, res) => {
 
   const counts = (await sessionCounts([session._id]))(session._id);
   res.json({ success: true, message: "تم حفظ الحضور", data: { counts } });
+});
+
+// POST /api/sessions/:id/arrivals { student, attendance?: present|late }
+// تسجيل وصول فردي موثّق: جلسة اليوم المفتوحة فقط، ووقت الوصول من ساعة الخادم ولا يُعدّل بعد تسجيله.
+exports.recordArrival = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  assertCanEdit(req.user, session, halaqa);
+  if ((session.status || "completed") !== "open") throw new AppError("تسجيل الوصول متاح أثناء الجلسة المفتوحة فقط", 400);
+  if (sessionDay(session) !== today()) throw new AppError("تسجيل الوصول متاح لجلسة اليوم فقط", 400);
+  const student = assertObjectId(req.body?.student, "الطالب غير صحيح");
+  const attendance = req.body?.attendance === undefined ? "present" : req.body.attendance;
+  if (!["present", "late"].includes(attendance)) throw new AppError("حالة الوصول حضور أو تأخر فقط", 400);
+  const roster = await rosterFor(session);
+  if (!roster.some((item) => String(item._id) === student)) throw new AppError("الطالب ليس ضمن هذه الحلقة", 400);
+  const existing = await FollowUp.findOne({ report: session._id, student }).select("arrivedAt").lean();
+  if (existing?.arrivedAt) throw new AppError("سُجّل وصول هذا الطالب مسبقًا", 409);
+  const now = new Date();
+  const record = await FollowUp.findOneAndUpdate(
+    { report: session._id, student, arrivedAt: { $exists: false } },
+    { $set: { attendance, arrivedAt: now, recordedBy: req.user._id } },
+    { upsert: true, returnDocument: "after", runValidators: true },
+  ).catch((error) => { if (error.code === 11000) throw new AppError("سُجّل وصول هذا الطالب مسبقًا", 409); throw error; });
+  if (session.attendanceMethod !== "individual_arrival") await HalaqaReport.updateOne({ _id: session._id }, { $set: { attendanceMethod: "individual_arrival" } });
+  const counts = (await sessionCounts([session._id]))(session._id);
+  res.status(201).json({ success: true, message: "تم تسجيل الوصول", data: { record, counts } });
 });
 
 function parseHomeworkItem(item, { session, halaqa }) {

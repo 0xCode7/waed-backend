@@ -10,6 +10,8 @@ const studentFollowUpSchema = new mongoose.Schema({
     enum: ["present", "absent", "excused", "late"],
     required: true,
   },
+  // لحظة وصول الطالب الموثّقة: يضبطها الخادم فقط عند تسجيل الوصول الفردي أثناء جلسة اليوم المفتوحة، ولا تُعدّل بعدها.
+  arrivedAt: { type: Date },
   // ===== Phase 01 (منظم) =====
   // الحفظ الجديد الذي سمّعه الطالب في الجلسة
   memorization: { type: gradedPortionSchema, default: undefined },

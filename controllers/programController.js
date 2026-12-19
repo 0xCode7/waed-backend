@@ -191,7 +191,13 @@ async function programValues(body, existing) {
     if (!Array.isArray(body.contextualMembers) || body.contextualMembers.length > 500) throw new AppError("مشاركو البرنامج غير صحيحين", 400);
     const roles = ['participant','trainer','supervisor']; const ids = [...new Set(body.contextualMembers.map((x) => assertObjectId(x.user, "المشارك غير صحيح")))];
     if (await User.countDocuments({ _id: { $in: ids }, active: true }) !== ids.length) throw new AppError("أحد المشاركين غير موجود أو معطل", 400);
-    values.contextualMembers = body.contextualMembers.map((x) => { if (!roles.includes(x.role)) throw new AppError("الدور السياقي غير صحيح", 400); return { user: x.user, role: x.role, required: Boolean(x.required), progress: Number(x.progress) || 0 }; });
+    // يحافظ على حالة التسجيل والنتيجة للأعضاء الموجودين (Phase 06.3) عند إعادة إرسال القائمة
+    const previous = new Map((existing?.contextualMembers || []).map((m) => [String(m.user), m]));
+    values.contextualMembers = body.contextualMembers.map((x) => {
+      if (!roles.includes(x.role)) throw new AppError("الدور السياقي غير صحيح", 400);
+      const old = previous.get(String(x.user));
+      return { ...(old ? { _id: old._id, status: old.status, enrolledAt: old.enrolledAt, completedAt: old.completedAt, outcome: old.outcome } : { enrolledAt: new Date() }), user: x.user, role: x.role, required: Boolean(x.required), progress: Number(x.progress) || 0 };
+    });
   }
   const teachers = await ensureUsers(body.teachers, "teacher", "المعلم");
   const supervisors = await ensureUsers(body.supervisors, "supervisor", "المشرف");
@@ -373,7 +379,7 @@ const enrollmentView = (item, { admin }) => ({
 // GET /api/programs/:id
 exports.getProgram = catchAsync(async (req, res) => {
   const { program, full, groupFilter } = await loadProgram(req.user, req.params.id);
-  await program.populate([{ path: "type", select: "name active" }, { path: "teachers", select: "name" }, { path: "supervisors", select: "name" }]);
+  await program.populate([{ path: "type", select: "name active" }, { path: "teachers", select: "name" }, { path: "supervisors", select: "name" }, { path: "contextualMembers.user", select: "name role active" }]);
   const admin = req.user.role === "admin";
   const groups = await groupRows(groupFilter, { withLink: true });
   const enrollmentFilter = { program: program._id };
@@ -1020,3 +1026,87 @@ exports.studentPrograms = catchAsync(async (req, res) => {
 });
 
 exports.helpers = { assertStatusDates, evaluateAction, programFilterFor };
+
+// ===== مشاركة المعلمين والمشرفين في البرامج التدريبية (Phase 06.3) =====
+// تُخزن في contextualMembers بالدور participant — منفصلة تمامًا عن تسجيل الطلاب (Enrollment).
+const STAFF_AUDIENCE = { teacher: ["teacher", "all"], supervisor: ["supervisor", "all"] };
+const MEMBER_STATUSES = ["enrolled", "completed", "withdrawn"];
+const memberView = (m) => ({
+  _id: m._id, user: m.user?._id ? { _id: m.user._id, name: m.user.name, role: m.user.role } : m.user, role: m.role,
+  status: m.status || "enrolled", progress: m.progress || 0, enrolledAt: m.enrolledAt || null, completedAt: m.completedAt || null, outcome: m.outcome || null, required: Boolean(m.required),
+});
+
+// GET /api/programs/my-training — البرامج التي يشارك فيها المعلم/المشرف كمتدرب
+exports.myTraining = catchAsync(async (req, res) => {
+  const programs = await Program.find({ contextualMembers: { $elemMatch: { user: req.user._id, role: "participant" } } })
+    .select("name description goal type status deliveryMode startDate endDate contextualMembers audiences").populate("type", "name").sort("-createdAt").lean();
+  res.json({
+    success: true,
+    data: programs.map((p) => {
+      const me = p.contextualMembers.find((m) => String(m.user) === String(req.user._id) && m.role === "participant");
+      return { _id: p._id, name: p.name, description: p.description, goal: p.goal, type: p.type, status: p.status, deliveryMode: p.deliveryMode, startDate: p.startDate, endDate: p.endDate, membership: memberView(me) };
+    }),
+  });
+});
+
+// POST /api/programs/:id/participants { users: [userId] } — الإدارة فقط. البرنامج يجب أن يستهدف دور المستخدم.
+exports.addParticipants = catchAsync(async (req, res) => {
+  const program = await Program.findById(assertObjectId(req.params.id, "البرنامج غير موجود"));
+  if (!program) throw new AppError("البرنامج غير موجود", 404);
+  const ids = [...new Set((Array.isArray(req.body?.users) ? req.body.users : []).map((id) => assertObjectId(String(id), "المشارك غير صحيح")))];
+  if (!ids.length || ids.length > 200) throw new AppError("اختر مشاركًا واحدًا على الأقل", 400);
+  const users = await User.find({ _id: { $in: ids }, active: true, role: { $in: ["teacher", "supervisor"] } }).select("name role").lean();
+  if (users.length !== ids.length) throw new AppError("يمكن تسجيل المعلمين والمشرفين النشطين فقط", 400);
+  const audiences = program.audiences || [];
+  const blocked = users.find((u) => !STAFF_AUDIENCE[u.role].some((a) => audiences.includes(a)));
+  if (blocked) throw new AppError(`البرنامج لا يستهدف ${blocked.role === "teacher" ? "المعلمين" : "المشرفين"} — حدّث الفئات المستهدفة أولًا`, 400);
+  const added = [];
+  for (const u of users) {
+    const existing = program.contextualMembers.find((m) => String(m.user) === String(u._id) && m.role === "participant");
+    if (existing && existing.status !== "withdrawn") continue;
+    if (existing) { existing.status = "enrolled"; existing.completedAt = undefined; existing.enrolledAt = new Date(); }
+    else program.contextualMembers.push({ user: u._id, role: "participant", status: "enrolled", enrolledAt: new Date(), progress: 0 });
+    added.push(u.name);
+  }
+  await program.save();
+  if (added.length) {
+    await audit.record(req.user, { action: "program.participants", entity: { type: "program", id: program._id, label: program.name }, summary: `تسجيل ${added.length} من الموظفين في ${program.name}`, meta: { added } });
+  }
+  await program.populate({ path: "contextualMembers.user", select: "name role active" });
+  res.status(201).json({ success: true, data: program.contextualMembers.filter((m) => m.role === "participant").map(memberView), added: added.length });
+});
+
+// PATCH /api/programs/:id/participants/:memberId { progress?, status?, outcome?: { rating?, notes? } } — الإدارة فقط
+exports.updateParticipant = catchAsync(async (req, res) => {
+  const program = await Program.findById(assertObjectId(req.params.id, "البرنامج غير موجود"));
+  if (!program) throw new AppError("البرنامج غير موجود", 404);
+  const member = program.contextualMembers.id(assertObjectId(req.params.memberId, "المشارك غير موجود"));
+  if (!member || member.role !== "participant") throw new AppError("المشارك غير موجود", 404);
+  const b = req.body || {};
+  const before = { status: member.status, progress: member.progress, outcome: member.outcome ? { rating: member.outcome.rating, notes: member.outcome.notes } : null };
+  if (b.progress !== undefined) {
+    const n = Number(b.progress);
+    if (!Number.isInteger(n) || n < 0 || n > 100) throw new AppError("نسبة التقدم من 0 إلى 100", 400);
+    member.progress = n;
+  }
+  if (b.status !== undefined) {
+    if (!MEMBER_STATUSES.includes(b.status)) throw new AppError("حالة المشاركة غير صحيحة", 400);
+    member.status = b.status;
+    member.completedAt = b.status === "completed" ? (member.completedAt || new Date()) : undefined;
+    if (b.status === "completed" && b.progress === undefined) member.progress = 100;
+  }
+  if (b.outcome !== undefined) {
+    const o = b.outcome || {};
+    const rating = o.rating === null || o.rating === undefined || o.rating === "" ? undefined : Number(o.rating);
+    if (rating !== undefined && (!Number.isInteger(rating) || rating < 1 || rating > 5)) throw new AppError("تقييم النتيجة من 1 إلى 5", 400);
+    const notes = typeof o.notes === "string" ? o.notes.trim().slice(0, 500) : undefined;
+    member.outcome = { rating, notes: notes || undefined };
+  }
+  await program.save();
+  await audit.record(req.user, {
+    action: "program.participant", entity: { type: "program", id: program._id, label: program.name }, summary: `تحديث مشاركة متدرب في ${program.name}`,
+    changes: audit.diff(before, { status: member.status, progress: member.progress, outcome: member.outcome ? { rating: member.outcome.rating, notes: member.outcome.notes } : null }, ["status", "progress", "outcome"]),
+  });
+  await program.populate({ path: "contextualMembers.user", select: "name role active" });
+  res.json({ success: true, data: memberView(program.contextualMembers.id(member._id)) });
+});

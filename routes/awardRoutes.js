@@ -10,6 +10,7 @@ router.get("/mine", auth.allowTo("parent", "student"), awards.myAwards);
 
 router.use(auth.allowPermission("student_affairs"));
 router.route("/criteria").get(awards.getCriteria).put(awards.updateCriteria);
+router.route("/template-settings").get(awards.getTemplateSettings).put(awards.updateTemplateSettings);
 router.get("/halaqas", awards.listHalaqas);
 router.get("/students", awards.searchStudents);
 router.post("/nominations", awards.nominations);
