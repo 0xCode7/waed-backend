@@ -128,7 +128,7 @@ exports.createListening = async (req, res) => {
   const range = `سورة ${surahName(surah)} من الآية ${fromAyah} إلى ${toAyah}${repeats > 1 ? ` · ${repeats} مرات` : ''}`;
   await notify(fresh.flatMap(({ item, s }) => [
     s.userAccount && { user: s.userAccount, type: 'listening', key: `listening:new:${item._id}:student`, title: 'واجب استماع جديد', body: range, link: '/dashboard/listening' },
-    s.parent && { user: s.parent, type: 'listening', key: `listening:new:${item._id}:parent`, title: `واجب استماع جديد لـ ${s.fullName}`, body: range, link: `/dashboard/children/${s._id}` },
+    s.parent && { user: s.parent, type: 'listening', key: `listening:new:${item._id}:parent`, title: `واجب استماع جديد لـ ${s.fullName}`, body: range, link: "/dashboard/listening" },
   ].filter(Boolean)));
   res.status(201).json({ success: true, data: rows });
 };
@@ -189,7 +189,7 @@ exports.progressListening = async (req, res) => {
             const student = await Student.findById(done.student).select('fullName parent').lean();
             await notify([
               { user: done.assignedBy, type: 'listening', key: `listening:done:${done._id}:teacher`, title: `أكمل ${student?.fullName || 'الطالب'} واجب الاستماع`, body: `سورة ${surahName(done.surah)} من الآية ${done.fromAyah} إلى ${done.toAyah}`, link: '/dashboard/education?tab=listening' },
-              student?.parent && String(student.parent) !== String(req.user._id) && { user: student.parent, type: 'listening', key: `listening:done:${done._id}:parent`, title: `أكمل ${student.fullName} واجب الاستماع`, body: `سورة ${surahName(done.surah)}`, link: `/dashboard/children/${done.student}` },
+              student?.parent && String(student.parent) !== String(req.user._id) && { user: student.parent, type: 'listening', key: `listening:done:${done._id}:parent`, title: `أكمل ${student.fullName} واجب الاستماع`, body: `سورة ${surahName(done.surah)}`, link: "/dashboard/listening" },
             ].filter(Boolean));
           }
         }

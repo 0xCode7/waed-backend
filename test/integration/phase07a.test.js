@@ -110,7 +110,7 @@ test('listening notifications: assignment and completion reach the right people 
   const stu = await Notification.find({ user: c.stuA._id, type: 'listening' }).lean();
   const parent = await Notification.find({ user: c.pA._id, type: 'listening' }).lean();
   assert.ok(stu.some((n) => n.key === `listening:new:${c.asgA}:student` && n.link === '/dashboard/listening'));
-  assert.ok(parent.some((n) => n.key === `listening:new:${c.asgA}:parent` && n.link === `/dashboard/children/${c.sA._id}`));
+  assert.ok(parent.some((n) => n.key === `listening:new:${c.asgA}:parent` && n.link === "/dashboard/listening"));
   assert.equal(await Notification.countDocuments({ user: c.tA._id, key: `listening:done:${c.asgA}:teacher` }), 1);
   // ولي الأمر هو من أكمل: لا يُشعَر نفسه
   assert.equal(await Notification.countDocuments({ user: c.pA._id, key: `listening:done:${c.asgA}:parent` }), 0);
