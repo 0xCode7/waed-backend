@@ -13,7 +13,16 @@ const h = require("../support/testServer");
 before(h.start);
 after(h.stop);
 
-const TODAY = today();
+// الملف كله مبني على «اليوم» بتوقيت المركز؛ لو بدأ قبيل منتصف الليل ننتظر حتى يتغير اليوم
+// بدل أن يعبر منتصف الليل أثناء التشغيل (كان يُفشل nextSessionDay بلا عيب في المنتج).
+let TODAY = today();
+async function awayFromMidnight() {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: process.env.CENTER_TIMEZONE || "Africa/Cairo", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  const get = (type) => Number(parts.find((p) => p.type === type).value);
+  const left = 86400 - (get("hour") * 3600 + get("minute") * 60 + get("second"));
+  if (left < 90) await new Promise((resolve) => setTimeout(resolve, (left + 2) * 1000));
+  TODAY = today();
+}
 const INTERNAL = "ملاحظة داخلية سرية للمعلم";
 const STAFF_NOTE = "ملاحظة داخلية للإدارة عن الطلب";
 const ctx = {};
@@ -30,6 +39,7 @@ async function completedSession(day, records) {
 }
 
 before(async () => {
+  await awayFromMidnight();
   await h.start();
   const admin = await h.createUser({ name: "مدير المرحلة الثالثة", phone: "01000000031", role: "admin" });
   const t1 = await h.createUser({ name: "معلم الحلقة", phone: "01100000031", role: "teacher" });
