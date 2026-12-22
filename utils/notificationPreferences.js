@@ -15,7 +15,7 @@ const view = (doc) => ({
 
 function categoryFor(entry) {
   if (entry.type === "message") return entry.push?.category || "directMessages";
-  if (["homework", "homework_due"].includes(entry.type)) return "homework";
+  if (["homework", "homework_due", "listening"].includes(entry.type)) return "homework";
   if (REQUEST_TYPES.has(entry.type)) return entry.push?.complaint ? "complaints" : "requests";
   if (entry.type === "announcement") return "announcements";
   return null;

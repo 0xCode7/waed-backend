@@ -72,7 +72,11 @@ test('supervision visits: scope, linked evaluation, teacher view and improvement
   assert.equal(resp.status, 201);
   assert.equal((await api('POST', '/education-v2/supervision', c.sup2T, { halaqa: String(c.h1._id), mode: 'field' })).status, 403);
   assert.equal((await api('POST', '/education-v2/supervision', c.supT, { halaqa: String(c.h1._id), teacher: String(c.t2._id), mode: 'field' })).status, 400);
-  const own = await api('POST', `/education-v2/forms/${c.selfForm}/responses`, c.supT, { answers: [{ key: 'ready', value: 2 }] });
+  // تقييم من المشرف نفسه لكنه ليس إشرافيًا (نموذج عام للمشرفين) — لا يُربط بزيارة
+  const general = await api('POST', '/education-v2/forms', c.adminT, { name: 'استبيان المشرفين', purpose: 'general', audience: ['supervisor'], sections: [{ title: 'قسم', fields: [{ key: 'q', label: 'سؤال', type: 'boolean' }] }] });
+  await api('PATCH', `/education-v2/forms/${general.json.data._id}`, c.adminT, { status: 'published' });
+  const own = await api('POST', `/education-v2/forms/${general.json.data._id}/responses`, c.supT, { answers: [{ key: 'q', value: true }] });
+  assert.equal(own.status, 201);
   assert.equal((await api('POST', '/education-v2/supervision', c.supT, { halaqa: String(c.h1._id), mode: 'field', formResponse: own.json.data._id })).status, 400);
   const made = await api('POST', '/education-v2/supervision', c.supT, {
     halaqa: String(c.h1._id), mode: 'field', formResponse: resp.json.data._id, observations: 'ملاحظة', internalNotes: 'سري', supervisor: String(c.sup2._id),

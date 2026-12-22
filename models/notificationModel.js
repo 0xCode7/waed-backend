@@ -6,6 +6,8 @@ const NOTIFICATION_TYPES = [
   "request_new", "request_reply", "request_parent_reply", "request_status",
   "announcement", "account", "program", "message",
   "join_request", "award", "initiative", "finance",
+  // Phase 07a
+  "listening", "supervision", "training",
 ];
 
 const notificationSchema = new mongoose.Schema({

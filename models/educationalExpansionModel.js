@@ -11,9 +11,13 @@ const formResponseSchema = new Schema({ template: { type: O, ref: 'FormTemplate'
 formResponseSchema.index({ respondent: 1, createdAt: -1 });
 formResponseSchema.index({ 'subject.id': 1, createdAt: -1 });
 
-const listeningSchema = new Schema({ student: { type: O, ref: 'Student', required: true }, halaqa: { type: O, ref: 'Halaqa', required: true }, assignedBy: { type: O, ref: 'User', required: true }, reciter: { type: String, required: true }, reciterName: String, style: { type: String, enum: ['murattal','muallim'], default: 'murattal' }, surah: { type: Number, min: 1, max: 114, required: true }, fromAyah: { type: Number, min: 1, required: true }, toAyah: { type: Number, min: 1, required: true }, repeats: { type: Number, min: 1, max: 100, default: 1 }, completedRepeats: { type: Number, min: 0, default: 0 }, currentAyah: Number, currentTime: { type: Number, min: 0, default: 0 }, dueAt: Date, completedAt: Date, idempotencyKey: String }, { timestamps: true });
+const listeningSchema = new Schema({ student: { type: O, ref: 'Student', required: true }, halaqa: { type: O, ref: 'Halaqa', required: true }, assignedBy: { type: O, ref: 'User', required: true }, reciter: { type: String, required: true }, reciterName: String, style: { type: String, enum: ['murattal','muallim'], default: 'murattal' }, surah: { type: Number, min: 1, max: 114, required: true }, fromAyah: { type: Number, min: 1, required: true }, toAyah: { type: Number, min: 1, required: true }, repeats: { type: Number, min: 1, max: 100, default: 1 }, completedRepeats: { type: Number, min: 0, default: 0 }, currentAyah: Number, currentTime: { type: Number, min: 0, default: 0 }, dueAt: Date, completedAt: Date, idempotencyKey: String,
+  // Phase 07a: بداية الدورة الحالية (من الخادم) لرفض اكتمال أسرع من الحد الأدنى، وآخر تقدم، والإلغاء
+  roundStartedAt: Date, lastProgressAt: Date, cancelledAt: Date, cancelledBy: { type: O, ref: 'User' } }, { timestamps: true });
 listeningSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 listeningSchema.index({ student: 1, dueAt: 1 });
+listeningSchema.index({ halaqa: 1, createdAt: -1 });
+listeningSchema.index({ student: 1, createdAt: -1 });
 
 const supervisionSchema = new Schema({ supervisor: { type: O, ref: 'User', required: true }, teacher: { type: O, ref: 'User', required: true }, halaqa: { type: O, ref: 'Halaqa' }, session: { type: O, ref: 'HalaqaReport' }, program: { type: O, ref: 'Program' }, mode: { type: String, enum: ['field','online'], required: true }, formResponse: { type: O, ref: 'FormResponse' }, observations: String, recommendations: String, internalNotes: String, visibleToTeacher: String, improvement: [{ action: String, owner: { type: O, ref: 'User' }, dueAt: Date, status: { type: String, enum: ['open','done'], default: 'open' }, completedAt: Date, completedBy: { type: O, ref: 'User' } }] }, { timestamps: true });
 
