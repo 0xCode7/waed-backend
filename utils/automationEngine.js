@@ -3,7 +3,9 @@
 // - كل (قاعدة × حدث) سجل AutomationRun واحد بفهرس فريد ← لا تنفيذ مكرر مع تكرار الحدث أو تزامنه.
 // - التنفيذ يُحجز ذريًا، بمهلة زمنية، و3 محاولات بحد أقصى بفواصل متزايدة؛ الفشل النهائي يُبلغ الإدارة مرة واحدة.
 // - القواعد القديمة بلا activatedAt لا تُنفذ أبدًا؛ التفعيل صريح بعد التحقق.
-// - الإجراءات لا تُطلق أحداث أتمتة جديدة تؤدي لحلقات (التكريم المنشور يطلق حدثًا لا يقبل إلا الإشعار).
+// - منع الحلقات: الحدث الصادر من داخل تنفيذ قاعدة يحمل عمق السلسلة (AsyncLocalStorage + payload._chain)،
+//   ويُسمح بخطوة واحدة فقط (مثل: تكريم آلي ← حدث «نشر تكريم» ← إشعار). أي حدث أعمق يُسجل ويُهمل.
+const { AsyncLocalStorage } = require('node:async_hooks');
 const mongoose = require('mongoose');
 const { AutomationRule, AutomationRun } = require('../models/educationalExpansionModel');
 const { validateRule, EVENTS } = require('./automationRules');
@@ -12,6 +14,8 @@ const MAX_ATTEMPTS = 3;
 const BACKOFF_MS = [60 * 1000, 5 * 60 * 1000, 30 * 60 * 1000];
 const ACTION_TIMEOUT_MS = 60 * 1000;
 const RULES_PER_EVENT = 50;
+const MAX_CHAIN = 1;
+const chain = new AsyncLocalStorage();
 
 const eventIdOf = (event, p) => {
   const key = p.seq !== undefined ? `${p.session}:${p.seq}` : p.session || p.assignment || p.action || p.entry || p.award || (p.program && p.member && `${p.program}:${p.member}`) || p.initiative || (p.period && `${p.period.from}:${p.period.to}`);
@@ -19,8 +23,12 @@ const eventIdOf = (event, p) => {
 };
 
 function emit(event, payload = {}) {
-  if (process.env.AUTOMATION_DISABLED === '1' || !EVENTS[event]) return;
-  setImmediate(() => { handle(event, payload).catch((error) => console.error(`[automation] ${event}: ${error.message}`)); });
+  if (process.env.AUTOMATION_DISABLED === '1' || !EVENTS[event]) return false;
+  const depth = (chain.getStore()?.depth ?? -1) + 1;
+  if (depth > MAX_CHAIN) { console.warn(`[automation] dropped chained event ${event} (depth ${depth})`); return false; }
+  const data = depth ? { ...payload, _chain: depth } : payload;
+  setImmediate(() => { handle(event, data).catch((error) => console.error(`[automation] ${event}: ${error.message}`)); });
+  return true;
 }
 
 async function handle(event, payload) {
@@ -52,13 +60,19 @@ async function execute(runId, { force = false } = {}) {
   );
   if (!run) return null;
   const rule = await AutomationRule.findById(run.rule).lean();
+  // قاعدة غير مفعّلة (متوقفة، محذوفة، أو قديمة بلا تفعيل صريح): يُغلق السجل بهدوء دون أي إجراء،
+  // ودون إعادة محاولة آلية أو تغيير عدادات القاعدة أو تنبيه الإدارة. الإعادة اليدوية متاحة بعد التفعيل.
+  if (!rule || !rule.enabled || !rule.activatedAt) {
+    const error = 'القاعدة غير مفعّلة — لم يُنفذ أي إجراء';
+    await AutomationRun.updateOne({ _id: run._id }, { $set: { status: 'failed', error, finishedAt: new Date(), attempts: Math.max(run.attempts, MAX_ATTEMPTS) }, $unset: { nextAttemptAt: 1 } });
+    return { run: String(run._id), status: 'failed', result: null, error, inactive: true };
+  }
   let status = 'succeeded'; let result = null; let error = null;
   try {
-    if (!rule || !rule.enabled || !rule.activatedAt) throw new Error('القاعدة متوقفة أو محذوفة');
     const { conditions, config } = validateRule(rule);
     const { runAction } = require('./automationActions');
     result = await Promise.race([
-      runAction({ rule: { ...rule, conditions, config }, event: run.event, payload: run.payload || {}, run }),
+      chain.run({ depth: Number(run.payload?._chain) || 0 }, () => runAction({ rule: { ...rule, conditions, config }, event: run.event, payload: run.payload || {}, run })),
       new Promise((_, reject) => setTimeout(() => reject(new Error('تجاوز التنفيذ المهلة المسموحة')), ACTION_TIMEOUT_MS)),
     ]);
   } catch (e) { status = 'failed'; error = String(e.message || e).slice(0, 500); }
@@ -91,4 +105,4 @@ async function retryDue(limit = 20) {
   return { retried: out.filter(Boolean).length };
 }
 
-module.exports = { emit, handle, execute, retryDue, eventIdOf, MAX_ATTEMPTS };
+module.exports = { emit, handle, execute, retryDue, eventIdOf, MAX_ATTEMPTS, chain };

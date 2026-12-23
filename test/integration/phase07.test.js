@@ -195,12 +195,41 @@ test('B/C: award automation nominates once and never duplicates', async () => {
   assert.equal(awards[0].status, 'draft'); assert.equal(String(awards[0].student), String(c.sA._id));
 });
 
+test('B: queued runs of inactive or legacy rules close quietly without action, stats or alerts', async () => {
+  const legacy = await AutomationRule.create({ name: 'قديمة بسجل معلق', enabled: true, event: 'session.completed', action: 'notification.send', config: { recipients: ['teacher'], title: 'x' }, createdBy: c.admin._id });
+  const run = await AutomationRun.create({ rule: legacy._id, eventId: 'legacy:queued', event: 'session.completed', payload: { session: c.session, halaqa: c.hA._id }, status: 'failed', attempts: 1, nextAttemptAt: new Date(Date.now() - 1000) });
+  const alerts = await Notification.countDocuments({ type: 'automation', user: c.admin._id });
+  await engine.retryDue();
+  const after = await AutomationRun.findById(run._id).lean();
+  assert.equal(after.status, 'failed'); assert.equal(after.attempts, engine.MAX_ATTEMPTS); assert.equal(after.nextAttemptAt, undefined);
+  assert.match(after.error, /غير مفعّلة/);
+  const rule = await AutomationRule.findById(legacy._id).lean();
+  assert.equal(rule.runCount || 0, 0); assert.equal(rule.lastStatus, undefined);
+  assert.equal(await Notification.countDocuments({ type: 'automation', user: c.admin._id }), alerts);
+  await engine.retryDue();
+  assert.equal((await AutomationRun.findById(run._id).lean()).attempts, engine.MAX_ATTEMPTS, 'not picked again');
+});
+
+test('B: chained events are bounded to one step (loop prevention)', async () => {
+  delete process.env.AUTOMATION_DISABLED;
+  try {
+    assert.equal(engine.emit('award.published', { award: '0'.repeat(24) }), true, 'a direct event is accepted');
+    assert.equal(engine.chain.run({ depth: 0 }, () => engine.emit('award.published', { award: '1'.repeat(24) })), true, 'one step from an automation action is allowed');
+    assert.equal(engine.chain.run({ depth: 1 }, () => engine.emit('session.completed', { session: c.session, halaqa: c.hA._id, seq: 'loop' })), false, 'deeper chains are dropped');
+  } finally { process.env.AUTOMATION_DISABLED = '1'; }
+  await wait(50);
+  assert.equal(await AutomationRun.countDocuments({ eventId: { $regex: ':loop$' } }), 0);
+});
+
 test('C: achievements are scoped to the family and staff scope', async () => {
   assert.equal((await api('GET', `/achievements/${c.sA._id}`, c.pBT)).status, 404);
   assert.equal((await api('GET', `/achievements/${c.sA._id}`, c.tBT)).status, 404);
   const mine = await api('GET', `/achievements/${c.sA._id}`, c.pAT);
   assert.equal(mine.status, 200); assert.equal(mine.json.data.stats.listeningCompleted, 0);
   assert.equal((await api('GET', `/achievements/${c.sA._id}`, c.stuT)).status, 200);
+  const me = await api('GET', '/achievements/me', c.stuT);
+  assert.equal(me.status, 200); assert.equal(String(me.json.data.student.id), String(c.sA._id));
+  assert.equal((await api('GET', '/achievements/me', c.pAT)).status, 400);
 });
 
 test('D/E: analytics are role-scoped; finance needs its permission; granular permissions are enforced', async () => {
