@@ -45,6 +45,10 @@ before(async () => {
 });
 
 test('A2: session scores are computed on the server and settings are versioned and audited', async () => {
+  const initial = await api('GET', '/reports/scoring', c.adminT);
+  assert.equal(initial.json.data.current.version, 0); assert.equal(initial.json.data.current.provisional, false, 'approved baseline');
+  assert.deepEqual(initial.json.data.current.weights, { attendance: 20, memorization: 30, revision: 25, overall: 15, homework: 10 });
+  assert.equal(initial.json.data.visibleToFamily, false, 'hidden from families by default');
   const s = await api('GET', `/sessions/${c.session}`, c.tAT);
   const row = (id) => s.json.data.students.find((x) => String(x.student._id) === String(id));
   assert.equal(row(c.sA._id).score.score, 100);

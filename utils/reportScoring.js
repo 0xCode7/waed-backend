@@ -10,9 +10,10 @@ const LABELS = { attendance: 'الحضور', memorization: 'الحفظ الجد�
 const DEDUCTIONS = ['late', 'hifzMistake', 'tajweedMistake'];
 const DEDUCTION_LABELS = { late: 'التأخر', hifzMistake: 'خطأ حفظ', tajweedMistake: 'خطأ تجويد' };
 
-// قيم مؤقتة قابلة للتعديل من الإدارة — لا يوجد مقياس تقييم معتمد بعد (roadmap: سؤال مفتوح)
+// الإعدادات المبدئية المعتمدة من إدارة المركز (اعتماد Phase 07، 2026-12-23) — قابلة للتعديل من الإدارة كإصدارات جديدة.
+// ظهور الدرجة للأسرة يبقى مطفأً افتراضيًا.
 const DEFAULT = {
-  version: 0, provisional: true,
+  version: 0, provisional: false,
   weights: { attendance: 20, memorization: 30, revision: 25, overall: 15, homework: 10 },
   deductions: { late: 5, hifzMistake: 2, tajweedMistake: 1 },
   maxDeduction: 20, min: 0, max: 100,
