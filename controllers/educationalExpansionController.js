@@ -1,10 +1,12 @@
-const { FormTemplate, FormResponse, ListeningAssignment, SupervisionVisit, AutomationRule, AutomationRun } = require('../models/educationalExpansionModel');
-const Student = require('../models/studentModel');
+const { FormTemplate, FormResponse, SupervisionVisit, AutomationRule, AutomationRun } = require('../models/educationalExpansionModel');
 const Halaqa = require('../models/halaqaModel');
 const AppError = require('../utils/appError');
 const audit = require('../utils/audit');
 const { assertObjectId } = require('../utils/validation');
 const { scoreAnswers } = require('../utils/formScoring');
+const { canRespond, checkSubject, checkAnswers } = require('../utils/formRules');
+const { pageParams, paginate } = require('../utils/paginate');
+const { notify } = require('../utils/notify');
 const object = (v) => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 const userId = (req) => req.user._id;
 
@@ -22,15 +24,6 @@ exports.audioTrack = async (req, res) => {
   res.json({ success: true, data: { provider: 'alquran-cloud', url: `https://cdn.islamic.network/quran/audio/128/${edition}/${ayah}.mp3`, edition, ayah } });
 };
 
-const visibleStudentIds = async (req) => {
-  if (req.user.role === 'student') return (await Student.find({ userAccount: userId(req) }).distinct('_id'));
-  if (req.user.role === 'parent') return (await Student.find({ parent: userId(req) }).distinct('_id'));
-  return null;
-};
-exports.listListening = async (req, res) => { const ids = await visibleStudentIds(req); const filter = ids ? { student: { $in: ids } } : {}; res.json({ success: true, data: await ListeningAssignment.find(filter).sort('-createdAt').limit(200).lean() }); };
-exports.createListening = async (req, res) => { const b = object(req.body); const students = Array.isArray(b.students) ? b.students : [b.student].filter(Boolean); if (!students.length) throw new AppError('اختر طالبًا واحدًا على الأقل', 400); const rows = []; for (const id of students) { const student = await Student.findById(id).select('halaqa'); if (!student) continue; const idempotencyKey = b.idempotencyKey ? `${b.idempotencyKey}:${id}` : undefined; let item = idempotencyKey ? await ListeningAssignment.findOne({ idempotencyKey }) : null; if (!item) item = await ListeningAssignment.create({ ...b, student: id, halaqa: b.halaqa || student.halaqa, assignedBy: userId(req), idempotencyKey }); rows.push(item); } res.status(201).json({ success: true, data: rows }); };
-exports.progressListening = async (req, res) => { const item = await ListeningAssignment.findById(req.params.id); if (!item) throw new AppError('الواجب غير موجود', 404); const ids = await visibleStudentIds(req); if (ids && !ids.some((id) => String(id) === String(item.student))) throw new AppError('غير مسموح', 403); const b = object(req.body); if (Number.isFinite(b.currentTime)) item.currentTime = Math.max(0, b.currentTime); if (Number.isInteger(b.currentAyah) && b.currentAyah >= item.fromAyah && b.currentAyah <= item.toAyah) item.currentAyah = b.currentAyah; if (b.repeatCompleted === true && item.completedRepeats < item.repeats) item.completedRepeats += 1; if (item.completedRepeats >= item.repeats && !item.completedAt) item.completedAt = new Date(); await item.save(); res.json({ success: true, data: item }); };
-
 exports.listForms = async (req, res) => res.json({ success: true, data: await FormTemplate.find(req.user.role === 'admin' ? {} : { status: 'published' }).sort('-updatedAt').lean() });
 exports.createForm = async (req, res) => { const b = object(req.body); const item = await FormTemplate.create({ name: b.name, purpose: b.purpose, audience: b.audience, mandatory: false, status: 'draft', versions: [{ version: 1, sections: b.sections || [] }], createdBy: userId(req) }); res.status(201).json({ success: true, data: item }); };
 exports.updateForm = async (req, res) => {
@@ -44,16 +37,20 @@ exports.updateForm = async (req, res) => {
   await audit.record(req.user, { action: 'form.update', entity: { type: 'form', id: item._id, label: item.name }, summary: `تعديل النموذج ${item.name}`, changes: audit.diff(before, item.toObject(), ['name', 'purpose', 'status', 'mandatory', 'currentVersion']) });
   res.json({ success: true, data: item });
 };
-exports.submitForm = async (req, res) => { const template = await FormTemplate.findOne({ _id: req.params.id, status: 'published' }); if (!template) throw new AppError('النموذج غير منشور', 400); const version = template.versions.find((x) => x.version === template.currentVersion); const answers = Array.isArray(req.body.answers) ? req.body.answers : []; const map = new Map(answers.map((x) => [x.key, x])); for (const s of version.sections) for (const f of s.fields) if (f.required && !map.has(f.key)) throw new AppError(`الحقل مطلوب: ${f.label}`, 400); const subject = parseSubject(req.body.subject); const item = await FormResponse.create({ template, version: template.currentVersion, respondent: userId(req), subject, answers, score: scoreAnswers(version.sections, answers) }); res.status(201).json({ success: true, data: item }); };
+// POST /education-v2/forms/:id/responses — التعبئة حسب نوع النموذج والدور، والموضوع ضمن النطاق، والإجابات مطابقة للإصدار المنشور
+exports.submitForm = async (req, res) => {
+  const template = await FormTemplate.findOne({ _id: assertObjectId(req.params.id, 'النموذج غير موجود'), status: 'published' });
+  if (!template) throw new AppError('النموذج غير منشور', 400);
+  if (!canRespond(template, req.user.role)) throw new AppError('هذا النموذج غير مخصص لدورك', 403);
+  const version = template.versions.find((x) => x.version === template.currentVersion);
+  if (!version) throw new AppError('إصدار النموذج غير متاح', 409);
+  const answers = checkAnswers(version.sections, req.body?.answers);
+  const subject = await checkSubject(req.body?.subject, req.user);
+  const item = await FormResponse.create({ template, version: template.currentVersion, respondent: userId(req), subject, answers, score: scoreAnswers(version.sections, answers) });
+  res.status(201).json({ success: true, data: item });
+};
 
 // ===== سجل التقييمات =====
-const SUBJECT_KINDS = ['user', 'halaqa', 'session', 'program'];
-function parseSubject(input) {
-  if (input === undefined || input === null) return undefined;
-  const s = object(input);
-  if (!SUBJECT_KINDS.includes(s.kind)) throw new AppError('موضوع التقييم غير صحيح', 400);
-  return { kind: s.kind, id: assertObjectId(String(s.id || ''), 'موضوع التقييم غير صحيح') };
-}
 const supervisedTeacherIds = (req) => Halaqa.distinct('teacher', { supervisor: userId(req) });
 
 // الإدارة: الكل. المشرف: ما أرسله + تقييمات معلمي حلقاته (ذاتية أو عنهم). المعلم: ما أرسله فقط.
@@ -85,9 +82,9 @@ exports.listResponses = async (req, res) => {
   const filter = await responseScope(req);
   if (typeof req.query.form === 'string' && req.query.form) filter.template = assertObjectId(req.query.form, 'النموذج غير صحيح');
   if (PURPOSES.includes(req.query.purpose)) filter.template = { $in: await FormTemplate.find({ purpose: req.query.purpose, ...(filter.template ? { _id: filter.template } : {}) }).distinct('_id') };
-  const rows = await FormResponse.find(filter).select('-answers').populate('template', 'name purpose').populate('respondent', 'name role').sort('-createdAt').limit(200).lean();
-  const names = await subjectNames(rows);
-  res.json({ success: true, data: rows.map((r) => responseRow(r, names)) });
+  const result = await paginate(FormResponse, filter, pageParams(req.query), { buildQuery: (q) => q.select('-answers').populate('template', 'name purpose').populate('respondent', 'name role') });
+  const names = await subjectNames(result.data);
+  res.json({ success: true, data: result.data.map((r) => responseRow(r, names)), pagination: result.pagination });
 };
 // GET /education-v2/responses/:id — مع أسئلة الإصدار الذي أُجيب عليه
 exports.getResponse = async (req, res) => {
@@ -111,8 +108,8 @@ const VISIT_POPULATE = [{ path: 'teacher', select: 'name' }, { path: 'supervisor
 const visitView = (v, req) => { if (req.user.role !== 'teacher') return v; const { internalNotes, formResponse, ...rest } = v; return { ...rest, hasEvaluation: Boolean(formResponse) }; };
 
 exports.listVisits = async (req, res) => {
-  const rows = await SupervisionVisit.find(visitScope(req)).populate(VISIT_POPULATE).sort('-createdAt').limit(200).lean();
-  res.json({ success: true, data: rows.map((v) => visitView(v, req)) });
+  const result = await paginate(SupervisionVisit, visitScope(req), pageParams(req.query), { buildQuery: (q) => q.populate(VISIT_POPULATE) });
+  res.json({ success: true, data: result.data.map((v) => visitView(v, req)), pagination: result.pagination });
 };
 exports.getVisit = async (req, res) => {
   const v = await SupervisionVisit.findOne({ _id: assertObjectId(req.params.id, 'الزيارة غير موجودة'), ...visitScope(req) }).populate(VISIT_POPULATE).lean();
@@ -150,6 +147,13 @@ exports.createVisit = async (req, res) => {
     observations: text(b.observations, 3000), recommendations: text(b.recommendations, 3000), internalNotes: text(b.internalNotes, 2000), visibleToTeacher: text(b.visibleToTeacher, 2000), improvement,
   });
   if (response) { response.visit = item._id; await response.save(); }
+  // إشعار المعلم بالزيارة وإجراءات التحسين — بدون الملاحظات الداخلية أو تفاصيل التقييم
+  await notify([{
+    user: teacher, type: 'supervision', key: `supervision:visit:${item._id}`,
+    title: b.mode === 'field' ? 'زيارة إشرافية جديدة' : 'متابعة إشرافية جديدة',
+    body: improvement.length ? `أضاف المشرف ${improvement.length} إجراء في خطة التحسين` : (item.visibleToTeacher ? 'توجد رسالة من المشرف' : 'اطّلع على تفاصيل الزيارة'),
+    link: '/dashboard/education?tab=supervision',
+  }]);
   res.status(201).json({ success: true, data: await SupervisionVisit.findById(item._id).populate(VISIT_POPULATE).lean() });
 };
 
@@ -170,6 +174,10 @@ exports.updateImprovement = async (req, res) => {
   if (b.action !== undefined) { const v = text(b.action, 300); if (!v) throw new AppError('اكتب نص الإجراء', 400); action.action = v; }
   if (b.dueAt !== undefined) action.dueAt = b.dueAt ? parseDue(b.dueAt) : undefined;
   await visit.save();
+  // إنجاز المعلم لإجراء: إشعار المشرف صاحب الزيارة (مرة واحدة لكل إجراء)
+  if (req.user.role === 'teacher' && before.status !== 'done' && action.status === 'done') {
+    await notify([{ user: visit.supervisor, type: 'supervision', key: `supervision:done:${action._id}`, title: 'أنجز المعلم إجراء تحسين', body: action.action, link: '/dashboard/education?tab=development' }]);
+  }
   if (req.user.role !== 'teacher') {
     await audit.record(req.user, { action: 'supervision.improvement', entity: { type: 'supervision_visit', id: visit._id, label: action.action }, summary: `تحديث إجراء في خطة تحسين: ${action.action}`, changes: audit.diff(before, { status: action.status, action: action.action, dueAt: action.dueAt }, ['status', 'action', 'dueAt']) });
   }

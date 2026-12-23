@@ -1060,15 +1060,18 @@ exports.addParticipants = catchAsync(async (req, res) => {
   const audiences = program.audiences || [];
   const blocked = users.find((u) => !STAFF_AUDIENCE[u.role].some((a) => audiences.includes(a)));
   if (blocked) throw new AppError(`البرنامج لا يستهدف ${blocked.role === "teacher" ? "المعلمين" : "المشرفين"} — حدّث الفئات المستهدفة أولًا`, 400);
-  const added = [];
+  const added = []; const addedIds = [];
   for (const u of users) {
     const existing = program.contextualMembers.find((m) => String(m.user) === String(u._id) && m.role === "participant");
     if (existing && existing.status !== "withdrawn") continue;
     if (existing) { existing.status = "enrolled"; existing.completedAt = undefined; existing.enrolledAt = new Date(); }
     else program.contextualMembers.push({ user: u._id, role: "participant", status: "enrolled", enrolledAt: new Date(), progress: 0 });
-    added.push(u.name);
+    added.push(u.name); addedIds.push(u._id);
   }
   await program.save();
+  // إشعار المتدربين المسجلين حديثًا فقط (المفتاح يتضمن لحظة التسجيل فإعادة الإرسال لا تكرر الإشعار)
+  const stamp = Date.now();
+  await notify(addedIds.map((id) => ({ user: id, type: 'training', key: `training:enrolled:${program._id}:${id}:${stamp}`, title: 'تم تسجيلك في برنامج تدريبي', body: program.name, link: '/dashboard/education?tab=development' })));
   if (added.length) {
     await audit.record(req.user, { action: "program.participants", entity: { type: "program", id: program._id, label: program.name }, summary: `تسجيل ${added.length} من الموظفين في ${program.name}`, meta: { added } });
   }
@@ -1102,7 +1105,9 @@ exports.updateParticipant = catchAsync(async (req, res) => {
     const notes = typeof o.notes === "string" ? o.notes.trim().slice(0, 500) : undefined;
     member.outcome = { rating, notes: notes || undefined };
   }
+  const becameComplete = before.status !== "completed" && member.status === "completed";
   await program.save();
+  if (becameComplete) await notify([{ user: member.user, type: 'training', key: `training:completed:${program._id}:${member._id}`, title: 'أتممت البرنامج التدريبي', body: program.name, link: '/dashboard/education?tab=development' }]);
   await audit.record(req.user, {
     action: "program.participant", entity: { type: "program", id: program._id, label: program.name }, summary: `تحديث مشاركة متدرب في ${program.name}`,
     changes: audit.diff(before, { status: member.status, progress: member.progress, outcome: member.outcome ? { rating: member.outcome.rating, notes: member.outcome.notes } : null }, ["status", "progress", "outcome"]),

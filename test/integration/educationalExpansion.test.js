@@ -32,7 +32,14 @@ test('listening assignment is idempotent and only completed repeats advance', as
   assert.equal(await ListeningAssignment.countDocuments({ idempotencyKey: `report:acceptance:1:${c.student._id}` }), 1);
   const id = one.json.data[0]._id; await h.api('PATCH', `/education-v2/listening/${id}/progress`, { token: c.PT, body: { currentTime: 12 } });
   assert.equal((await ListeningAssignment.findById(id)).completedRepeats, 0);
-  await h.api('PATCH', `/education-v2/listening/${id}/progress`, { token: c.PT, body: { repeatCompleted: true } });
+  // Phase 07a: الاكتمال يُبنى من نقاط تأكيد انتهاء كل آية بالترتيب مع حد أدنى للزمن — نحاكي مرور الوقت
+  await h.api('PATCH', `/education-v2/listening/${id}/progress`, { token: c.PT, body: { repeatCompleted: true, round: 1 } });
+  assert.equal((await ListeningAssignment.findById(id)).completedRepeats, 0, 'manual completion is ignored');
+  for (let ayah = 1; ayah <= 7; ayah += 1) {
+    const doc = await ListeningAssignment.findById(id).lean();
+    await ListeningAssignment.updateOne({ _id: id }, { $set: { [doc.roundAyahAt ? 'roundAyahAt' : 'roundStartedAt']: new Date(Date.now() - 60000) } });
+    await h.api('PATCH', `/education-v2/listening/${id}/progress`, { token: c.PT, body: { round: 1, ayahEnded: ayah } });
+  }
   assert.equal((await ListeningAssignment.findById(id)).completedRepeats, 1);
 });
 
