@@ -3,7 +3,8 @@ const bcrypt = require("bcryptjs");
 
 // صلاحيات محددة إضافية لحسابات الطاقم (المعلم/المشرف) دون منحهم صلاحيات الإدارة الكاملة.
 // الإدارة تملك كل الصلاحيات ضمنيًا.
-const PERMISSIONS = ["finance", "student_affairs", "site_content"];
+// Phase 07: analytics (التحليلات على مستوى المركز) و automation (إدارة قواعد الأتمتة) — معطلة افتراضيًا ولا تُمنح تلقائيًا
+const PERMISSIONS = ["finance", "student_affairs", "site_content", "analytics", "automation"];
 
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, minlength: 3 },

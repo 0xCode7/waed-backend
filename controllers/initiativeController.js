@@ -314,6 +314,7 @@ exports.update = catchAsync(async (req, res) => {
   const updates = await parseSettings(body, before);
   initiative.set(updates);
   await initiative.save();
+  if (before.status !== "ended" && initiative.status === "ended") require("../utils/automationEngine").emit("initiative.ended", { initiative: initiative._id });
   const changes = audit.diff(before, initiative.toObject(), Object.keys(updates));
   if (changes.length) {
     await audit.record(req.user, {
@@ -476,6 +477,7 @@ exports.submitEntry = catchAsync(async (req, res) => {
     if (error.code === 11000) throw new AppError("تم تسجيل مشاركة اليوم بالفعل", 409, "ALREADY_SUBMITTED");
     throw error;
   }
+  if (status === "approved") require("../utils/automationEngine").emit("initiative.entry_approved", { entry: entry._id, initiative: initiative._id, student: student._id });
   if (status === "flagged") {
     const list = await reviewers();
     await notify(list.map((u) => ({
@@ -529,10 +531,8 @@ exports.mine = catchAsync(async (req, res) => {
 
 // ===== الترتيب =====
 // GET /api/initiatives/:id/leaderboard?range=week|month|all
-exports.leaderboard = catchAsync(async (req, res) => {
-  const initiative = await loadInitiative(req.params.id);
-  const access = await viewAccess(req.user, initiative);
-  const range = ["week", "month", "all"].includes(req.query.range) ? req.query.range : "all";
+// ترتيب المبادرة (مشترك بين لوحة الترتيب وترشيح التكريم في الأتمتة) — نفس القواعد المعلنة
+async function rankingFor(initiative, range = "all") {
   const now = clock.now();
   const state = L.windowState(initiative, now);
   const todayDay = state.day;
@@ -559,6 +559,14 @@ exports.leaderboard = catchAsync(async (req, res) => {
     students.filter((s) => byStudent.has(sid(s._id))).map((s) => ({ student: sid(s._id), name: nameOf(s), ...byStudent.get(sid(s._id)) })),
     { points: initiative.points, lastElapsedDay, todayDay },
   );
+  return { now, state, todayDay, period, elapsed, students, entries, ranked };
+}
+
+exports.leaderboard = catchAsync(async (req, res) => {
+  const initiative = await loadInitiative(req.params.id);
+  const access = await viewAccess(req.user, initiative);
+  const range = ["week", "month", "all"].includes(req.query.range) ? req.query.range : "all";
+  const { period, elapsed, students, entries, ranked } = await rankingFor(initiative, range);
   const strip = (row) => ({ rank: row.rank, name: row.name, points: row.points, approvedDays: row.approvedDays, streak: row.streak });
 
   // الحلقات المشاركة: نسبة عادلة (الأيام المنقضية فقط × الطلاب المؤهلون فعلًا)
@@ -628,6 +636,7 @@ exports.reviewEntry = catchAsync(async (req, res) => {
   entry.reviewedAt = clock.now();
   entry.history.push({ at: clock.now(), by: req.user._id, byName: req.user.name, from, to: status, reason: reason || undefined });
   await entry.save();
+  if (status === "approved" && from !== "approved") require("../utils/automationEngine").emit("initiative.entry_approved", { entry: entry._id, initiative: initiative._id, student: entry.student });
   const student = await Student.findById(entry.student).select("fullName parent userAccount").lean();
   await audit.record(req.user, {
     action: `initiative.entry_${status}`, entity: { type: "initiative_entry", id: entry._id, label: `${student?.fullName || ""} — ${entry.day}` },
@@ -665,3 +674,4 @@ exports.getMedia = catchAsync(async (req, res) => {
   stream.on("error", () => res.destroy());
   stream.pipe(res);
 });
+module.exports.rankingFor = rankingFor;

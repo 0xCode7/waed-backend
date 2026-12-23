@@ -24,12 +24,24 @@ const supervisionSchema = new Schema({ supervisor: { type: O, ref: 'User', requi
 supervisionSchema.index({ teacher: 1, createdAt: -1 });
 supervisionSchema.index({ supervisor: 1, createdAt: -1 });
 
-const automationRuleSchema = new Schema({ name: { type: String, required: true }, enabled: { type: Boolean, default: false }, event: { type: String, enum: ['session.completed','student_report.approved','attendance.completed','evaluation.approved','initiative.ended','program.completed','award.approved'], required: true }, action: { type: String, enum: ['listening.create','notification.send','summary.publish','private_report.send','award.nominate','supervision_task.create'], required: true }, config: Schema.Types.Mixed, createdBy: { type: O, ref: 'User', required: true } }, { timestamps: true });
-const automationRunSchema = new Schema({ rule: { type: O, ref: 'AutomationRule', required: true }, eventId: { type: String, required: true }, status: { type: String, enum: ['pending','running','succeeded','failed'], default: 'pending' }, attempts: { type: Number, default: 0 }, error: String, result: Schema.Types.Mixed }, { timestamps: true });
+// قيم قديمة (Phase 06) تبقى مقبولة في المخطط للتوافق، لكنها غير مدعومة في المحرك ولا يمكن تفعيلها (utils/automationRules)
+const AUTOMATION_EVENTS = ['session.completed','attendance.recorded','report.correction_requested','report.corrected','listening.completed','improvement.completed','training.completed','initiative.entry_approved','initiative.ended','award.published','schedule.weekly','schedule.monthly',
+  'student_report.approved','attendance.completed','evaluation.approved','program.completed','award.approved'];
+const AUTOMATION_ACTIONS = ['notification.send','listening.create','period_report.generate','award.nominate','award.generate','supervision_task.create','summary.publish','private_report.send'];
+const automationRuleSchema = new Schema({ name: { type: String, required: true }, enabled: { type: Boolean, default: false }, event: { type: String, enum: AUTOMATION_EVENTS, required: true }, action: { type: String, enum: AUTOMATION_ACTIONS, required: true }, config: Schema.Types.Mixed,
+  // Phase 07: شروط من قائمة مسموحة، والتفعيل الصريح بعد التحقق (القواعد القديمة بلا activatedAt لا تُنفذ أبدًا)
+  conditions: Schema.Types.Mixed, activatedAt: Date, activatedBy: { type: O, ref: 'User' }, lastRunAt: Date, lastStatus: String, runCount: { type: Number, default: 0 }, failCount: { type: Number, default: 0 },
+  createdBy: { type: O, ref: 'User', required: true } }, { timestamps: true });
+automationRuleSchema.index({ event: 1, enabled: 1 });
+const automationRunSchema = new Schema({ rule: { type: O, ref: 'AutomationRule', required: true }, eventId: { type: String, required: true }, status: { type: String, enum: ['pending','running','succeeded','failed'], default: 'pending' }, attempts: { type: Number, default: 0 }, error: String, result: Schema.Types.Mixed,
+  event: String, payload: Schema.Types.Mixed, startedAt: Date, finishedAt: Date, nextAttemptAt: Date }, { timestamps: true });
+automationRunSchema.index({ status: 1, nextAttemptAt: 1 });
+automationRunSchema.index({ rule: 1, createdAt: -1 });
 automationRunSchema.index({ rule: 1, eventId: 1 }, { unique: true });
 
 module.exports = {
   FormTemplate: mongoose.model('FormTemplate', formTemplateSchema), FormResponse: mongoose.model('FormResponse', formResponseSchema),
   ListeningAssignment: mongoose.model('ListeningAssignment', listeningSchema), SupervisionVisit: mongoose.model('SupervisionVisit', supervisionSchema),
   AutomationRule: mongoose.model('AutomationRule', automationRuleSchema), AutomationRun: mongoose.model('AutomationRun', automationRunSchema),
+  AUTOMATION_EVENTS, AUTOMATION_ACTIONS,
 };

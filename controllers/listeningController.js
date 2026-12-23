@@ -11,6 +11,7 @@ const { ayahCount, surahName } = require('../utils/quran');
 const { notify } = require('../utils/notify');
 const { pageParams, paginate } = require('../utils/paginate');
 const { ayahDurationMs } = require('../utils/ayahDuration');
+const automation = require('../utils/automationEngine');
 
 const EDITION = /^ar\.[a-z0-9._-]+$/i;
 // أقل زمن بين انتهاء آيتين متتاليتين (600ms): أقصر الآيات بسرعة 1.5× تبقى فوقه، والاكتمال الفوري أو المتوازي مستحيل
@@ -116,26 +117,7 @@ exports.createListening = async (req, res) => {
     style: b.style === 'muallim' ? 'muallim' : 'murattal', surah, fromAyah, toAyah, repeats, dueAt,
   };
   const key = typeof b.idempotencyKey === 'string' && b.idempotencyKey.trim() ? b.idempotencyKey.trim().slice(0, 120) : null;
-  const rows = []; const fresh = [];
-  for (const s of students) {
-    const idempotencyKey = key ? `${key}:${s._id}` : undefined;
-    let item = idempotencyKey ? await ListeningAssignment.findOne({ idempotencyKey }) : null;
-    if (!item) {
-      try {
-        item = await ListeningAssignment.create({ ...fields, student: s._id, halaqa: s.halaqa, assignedBy: req.user._id, idempotencyKey });
-        fresh.push({ item, s });
-      } catch (error) {
-        if (error.code !== 11000) throw error;
-        item = await ListeningAssignment.findOne({ idempotencyKey });
-      }
-    }
-    rows.push(item);
-  }
-  const range = `سورة ${surahName(surah)} من الآية ${fromAyah} إلى ${toAyah}${repeats > 1 ? ` · ${repeats} مرات` : ''}`;
-  await notify(fresh.flatMap(({ item, s }) => [
-    s.userAccount && { user: s.userAccount, type: 'listening', key: `listening:new:${item._id}:student`, title: 'واجب استماع جديد', body: range, link: '/dashboard/listening' },
-    s.parent && { user: s.parent, type: 'listening', key: `listening:new:${item._id}:parent`, title: `واجب استماع جديد لـ ${s.fullName}`, body: range, link: "/dashboard/listening" },
-  ].filter(Boolean)));
+  const rows = await createFor({ students, fields, assignedBy: req.user._id, key });
   res.status(201).json({ success: true, data: rows });
 };
 
@@ -201,6 +183,7 @@ exports.progressListening = async (req, res) => {
         if (finishing && updated.completedRepeats >= updated.repeats) {
           const done = await ListeningAssignment.findOneAndUpdate({ _id: id, completedAt: { $exists: false } }, { $set: { completedAt: now } }, { returnDocument: 'after' });
           if (done) {
+            automation.emit('listening.completed', { assignment: done._id, student: done.student, halaqa: done.halaqa });
             const student = await Student.findById(done.student).select('fullName parent').lean();
             await notify([
               { user: done.assignedBy, type: 'listening', key: `listening:done:${done._id}:teacher`, title: `أكمل ${student?.fullName || 'الطالب'} واجب الاستماع`, body: `سورة ${surahName(done.surah)} من الآية ${done.fromAyah} إلى ${done.toAyah}`, link: '/dashboard/education?tab=listening' },
@@ -216,3 +199,30 @@ exports.progressListening = async (req, res) => {
 };
 
 module.exports.MIN_MS_PER_AYAH = MIN_MS_PER_AYAH;
+// إنشاء واجبات لطلاب سبق التحقق من نطاقهم (المسار اليدوي ومحرك الأتمتة) — idempotency + إشعار الطالب وولي الأمر
+async function createFor({ students, fields, assignedBy, key }) {
+  const { surah, fromAyah, toAyah, repeats } = fields;
+  const rows = []; const fresh = [];
+  for (const s of students) {
+    const idempotencyKey = key ? `${key}:${s._id}` : undefined;
+    let item = idempotencyKey ? await ListeningAssignment.findOne({ idempotencyKey }) : null;
+    if (!item) {
+      try {
+        item = await ListeningAssignment.create({ ...fields, student: s._id, halaqa: s.halaqa, assignedBy, idempotencyKey });
+        fresh.push({ item, s });
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        item = await ListeningAssignment.findOne({ idempotencyKey });
+      }
+    }
+    rows.push(item);
+  }
+  const range = `سورة ${surahName(surah)} من الآية ${fromAyah} إلى ${toAyah}${repeats > 1 ? ` · ${repeats} مرات` : ''}`;
+  await notify(fresh.flatMap(({ item, s }) => [
+    s.userAccount && { user: s.userAccount, type: 'listening', key: `listening:new:${item._id}:student`, title: 'واجب استماع جديد', body: range, link: '/dashboard/listening' },
+    s.parent && { user: s.parent, type: 'listening', key: `listening:new:${item._id}:parent`, title: `واجب استماع جديد لـ ${s.fullName}`, body: range, link: '/dashboard/listening' },
+  ].filter(Boolean)));
+  return rows;
+}
+module.exports.createFor = createFor;
+

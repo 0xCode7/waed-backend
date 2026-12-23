@@ -8,6 +8,7 @@ const staff = auth.allowTo("admin", "teacher", "supervisor");
 const creators = auth.allowTo("admin", "teacher");
 const ownerOnly = auth.allowTo("teacher");
 router.use(auth.protect);
+router.route("/scoring").get(staff, reports.getScoring).put(auth.allowTo("admin"), reports.updateScoring);
 router.route("/").get(staff, reports.getReports).post(creators, reports.createReport);
 router.post("/:reportId/follow-ups", ownerOnly, reports.saveFollowUp);
 router.post("/:id/review-notes", auth.allowTo("admin", "supervisor"), reports.addReviewNote);

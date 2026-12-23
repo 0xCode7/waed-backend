@@ -24,6 +24,8 @@ const financeRoutes = require("./routes/financeRoutes");
 const awardRoutes = require("./routes/awardRoutes");
 const initiativeRoutes = require("./routes/initiativeRoutes");
 const educationalExpansionRoutes = require("./routes/educationalExpansionRoutes");
+const periodReportRoutes = require("./routes/periodReportRoutes");
+const achievementRoutes = require("./routes/achievementRoutes");
 const ops = require("./controllers/opsController");
 const authController = require("./controllers/authController");
 const { notFound, globalError } = require("./middlewares/errorMiddleware");
@@ -77,6 +79,8 @@ app.use("/api/finance", financeRoutes);
 app.use("/api/awards", awardRoutes);
 app.use("/api/initiatives", initiativeRoutes);
 app.use("/api/education-v2", educationalExpansionRoutes);
+app.use("/api/period-reports", periodReportRoutes);
+app.use("/api/achievements", achievementRoutes);
 // إعدادات وحالة المهام التشغيلية (الإدارة)
 app.get("/api/admin/ops/reminders", authController.protect, authController.allowTo("admin"), ops.getReminders);
 app.put("/api/admin/ops/reminders", authController.protect, authController.allowTo("admin"), ops.updateReminders);

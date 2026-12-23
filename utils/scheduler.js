@@ -6,7 +6,8 @@ const reminders = require("./reminders");
 const scanner = require("./attachmentScan");
 const cleanup = require("./uploadCleanup");
 const initiativeMedia = require("./initiativeMedia");
-const { today } = require("./dates");
+const { today, addDays, weekdayOf } = require("./dates");
+const automation = require("./automationEngine");
 
 const MAX_DAILY_ATTEMPTS = 3;
 
@@ -64,7 +65,45 @@ const JOBS = [
     everyMs: 6 * 60 * 60 * 1000,
     run: async () => runLocked("initiative-media-retention", async () => ({ result: await initiativeMedia.purgeExpiredMedia() }), { ttlMs: 30 * 60 * 1000 }),
   },
+  {
+    // الأتمتة: إعادة المحاولة المجدولة للتنفيذات الفاشلة (3 محاولات بحد أقصى، 20 في الدورة)
+    name: "automation-retry",
+    everyMs: 2 * 60 * 1000,
+    run: async () => runLocked("automation-retry", () => automation.retryDue(20), { ttlMs: 10 * 60 * 1000 }),
+  },
+  {
+    // الأتمتة: أحداث الجدولة (السبت = أسبوعي للأسبوع المنقضي، أول الشهر = شهري للشهر المنقضي) + المبادرات المنتهية بالتاريخ.
+    // مرة يوميًا بعد السادسة صباحًا بتوقيت المركز؛ معرف الحدث ثابت فلا يتكرر التنفيذ.
+    name: "automation-schedule",
+    everyMs: 30 * 60 * 1000,
+    run: async () => {
+      const day = today();
+      if (reminders.centerHour() < 6) return null;
+      const state = await dailyDue("automation-schedule", day);
+      if (!state.due) return null;
+      return runLocked("automation-schedule", async () => scheduleEvents(day), { day, attempt: state.attempt, ttlMs: 30 * 60 * 1000 });
+    },
+  },
 ];
+
+async function scheduleEvents(day) {
+  const emitted = [];
+  if (weekdayOf(day) === 6) {
+    const period = { from: addDays(day, -7), to: addDays(day, -1) };
+    await automation.handle("schedule.weekly", { period });
+    emitted.push("weekly");
+  }
+  if (day.endsWith("-01")) {
+    const lastDay = addDays(day, -1);
+    const period = { from: `${lastDay.slice(0, 8)}01`, to: lastDay };
+    await automation.handle("schedule.monthly", { period });
+    emitted.push("monthly");
+  }
+  const { Initiative } = require("../models/initiativeModel");
+  const ended = await Initiative.find({ status: "active", endDay: { $lt: day } }).select("_id").limit(50).lean();
+  for (const i of ended) await automation.handle("initiative.ended", { initiative: i._id });
+  return { emitted, endedInitiatives: ended.length };
+}
 
 let timers = [];
 function start() {
@@ -83,4 +122,4 @@ function start() {
 }
 const stop = () => { timers.forEach(clearInterval); timers = []; };
 
-module.exports = { start, stop, JOBS, dailyDue };
+module.exports = { start, stop, JOBS, dailyDue, scheduleEvents };

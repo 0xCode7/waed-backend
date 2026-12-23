@@ -382,24 +382,56 @@ exports.publishAward = catchAsync(async (req, res) => {
   Object.assign(award, { status: "published", publishedBy: req.user._id, publishedAt: new Date() });
   pushHistory(award, req.user, "publish");
   await award.save();
-  const name = award.student.fullName.split(" ")[0];
-  const id = String(award.student._id);
-  await notify([
-    {
-      user: award.student.parent, type: "award", key: `award:${award._id}:parent`,
-      title: `تكريم جديد لـ${name} 🏅`, body: `حصل ${name} على «${award.title}». مبارك!`, link: `/dashboard/children/${id}`,
-    },
-    award.student.userAccount && {
-      user: award.student.userAccount, type: "award", key: `award:${award._id}:student`,
-      title: "مبارك! حصلت على تكريم 🏅", body: `حصلت على «${award.title}».`, link: "/dashboard",
-    },
-  ].filter(Boolean));
+  await notifyPublished(award, award.student);
   await audit.record(req.user, {
     action: "award.publish", entity: { type: "award", id: award._id, label: `${award.title} — ${award.student.fullName}` },
     summary: `نشر ${award.title} لولي الأمر والطالب`,
   });
   res.json({ success: true, message: "تم نشر التكريم لولي الأمر والطالب", data: serialize(award) });
 });
+
+// إشعار ولي الأمر والطالب بتكريم منشور (مشترك بين النشر اليدوي والأتمتة) + حدث للأتمتة
+async function notifyPublished(award, student) {
+  const name = student.fullName.split(" ")[0];
+  const id = String(student._id);
+  await notify([
+    {
+      user: student.parent, type: "award", key: `award:${award._id}:parent`,
+      title: `تكريم جديد لـ${name} 🏅`, body: `حصل ${name} على «${award.title}». مبارك!`, link: `/dashboard/children/${id}`,
+    },
+    student.userAccount && {
+      user: student.userAccount, type: "award", key: `award:${award._id}:student`,
+      title: "مبارك! حصلت على تكريم 🏅", body: `حصلت على «${award.title}».`, link: "/dashboard",
+    },
+  ].filter(Boolean));
+  require("../utils/automationEngine").emit("award.published", { award: award._id, student: student._id, halaqa: award.halaqa?._id || award.halaqa, type: award.type });
+}
+
+// تكريم من محرك الأتمتة: مسودة تنتظر الاعتماد افتراضيًا، أو منشور إذا فُعّل ذلك صراحة في القاعدة.
+// uniqueKey يمنع التكرار مع إعادة المحاولة أو تكرار الحدث (نفس قيد التكريم اليدوي).
+async function systemAward({ type, title, halaqa = null, from, to, studentId, snapshot = null, reason, actor, publish = false, uniqueKey }) {
+  const student = await Student.findOne({ _id: studentId, active: true }).select("fullName gender parent userAccount active").lean();
+  if (!student) return { skipped: "student_inactive" };
+  const templates = await loadTemplates();
+  const award = new Award({
+    type, title, halaqa, period: { from, to }, student: studentId, method: "auto", scoreSnapshot: snapshot, reason,
+    nominationSource: type === "initiative" ? "initiative" : "points_rule",
+    uniqueKey: uniqueKey ?? uniqueKeyOf(type, halaqa, from, to),
+    template: templates[student.gender === "female" ? "female" : "male"], createdBy: actor._id,
+  });
+  const system = { _id: actor._id, name: "محرك الأتمتة" };
+  pushHistory(award, system, "create", "ترشيح من قاعدة أتمتة");
+  try { await award.save(); } catch (error) { if (error.code === 11000) return { skipped: "duplicate" }; throw error; }
+  if (publish) {
+    const now = new Date();
+    Object.assign(award, { status: "published", approvedBy: actor._id, approvedAt: now, publishedBy: actor._id, publishedAt: now });
+    pushHistory(award, system, "approve", "منح تلقائي مُفعّل صراحة في القاعدة");
+    pushHistory(award, system, "publish");
+    await award.save();
+    await notifyPublished(award, student);
+  }
+  return { award: String(award._id), status: award.status, student: student.fullName };
+}
 
 // POST /api/awards/:id/cancel { reason } — لا حذف؛ الملغى يختفي من ولي الأمر ويسمح بتكريم بديل
 exports.cancelAward = catchAsync(async (req, res) => {
@@ -434,4 +466,4 @@ exports.myAwards = catchAsync(async (req, res) => {
   res.json({ success: true, data: items.map(serializeMine) });
 });
 
-module.exports.helpers = { nominate, loadCriteria, lastDayOfMonth };
+module.exports.helpers = { nominate, loadCriteria, lastDayOfMonth, systemAward, uniqueKeyOf };
