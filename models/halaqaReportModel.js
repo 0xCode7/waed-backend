@@ -28,7 +28,7 @@ const halaqaReportSchema = new mongoose.Schema({
     at: { type: Date, default: Date.now },
     by: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     byName: { type: String, required: true },
-    kind: { type: String, enum: ["administrative", "supervisory", "correction_request"], required: true },
+    kind: { type: String, enum: ["administrative", "supervisory", "correction_request", "correction_response"], required: true },
     text: { type: String, required: true, trim: true, maxlength: 1000 },
   }],
 }, { timestamps: true });

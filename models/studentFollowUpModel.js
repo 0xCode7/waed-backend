@@ -12,6 +12,17 @@ const studentFollowUpSchema = new mongoose.Schema({
   },
   // لحظة وصول الطالب الموثّقة: يضبطها الخادم فقط عند تسجيل الوصول الفردي أثناء جلسة اليوم المفتوحة، ولا تُعدّل بعدها.
   arrivedAt: { type: Date },
+  // سجل مراجعات التعديل بعد إنهاء الجلسة (Phase 07): لقطة ما قبل التعديل، آخر 20 فقط — يراها الطاقم فقط
+  revisions: {
+    type: [{
+      _id: false,
+      at: { type: Date, default: Date.now },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      byName: String,
+      before: { type: mongoose.Schema.Types.Mixed },
+    }],
+    default: undefined,
+  },
   // ===== Phase 01 (منظم) =====
   // الحفظ الجديد الذي سمّعه الطالب في الجلسة
   memorization: { type: gradedPortionSchema, default: undefined },

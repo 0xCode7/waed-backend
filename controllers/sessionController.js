@@ -14,6 +14,8 @@ const { canAccessHalaqa, halaqaFieldScope } = require("../utils/scope");
 const { effectiveDays } = require("../utils/schedule");
 const { ayahCount } = require("../utils/quran");
 const { notifySessionCompleted } = require("../utils/notify");
+const scoring = require("../utils/reportScoring");
+const automation = require("../utils/automationEngine");
 const { enrolledStudentIds, parseMeetingLink } = require("../utils/enrollment");
 const {
   today, assertDay, dateFromDay, addDays, daysBetween, weekdayOf, dayOf,
@@ -129,6 +131,8 @@ const serializeSession = (session, halaqa, extra = {}) => ({
   // مجموعات البرامج الأونلاين: رابط الجلسة أو رابط المجموعة (للمعلم/المشرف/الإدارة ضمن النطاق فقط)
   deliveryMode: halaqa.deliveryMode || "in_person",
   attendanceMethod: session.attendanceMethod || "bulk",
+  correctionStatus: session.correctionStatus || "none",
+  reviewCount: (session.reviewNotes || []).length,
   meetingLink: session.meetingLink || halaqa.meetingLink || null,
   ...extra,
 });
@@ -193,6 +197,9 @@ exports.listSessions = catchAsync(async (req, res) => {
     filter.halaqa = halaqaId;
   }
   if (req.query.status === "open" || req.query.status === "completed") filter.status = req.query.status;
+  // قائمة المراجعة: طلبات التصحيح المفتوحة أو المحلولة (Phase 07)
+  if (["requested", "resolved"].includes(req.query.correction)) filter.correctionStatus = req.query.correction;
+  if (req.query.reviewed === "false") filter["reviewNotes.0"] = { $exists: false };
   if (req.query.from) filter.day = { ...(filter.day || {}), $gte: assertDay(req.query.from) };
   if (req.query.to) filter.day = { ...(filter.day || {}), $lte: assertDay(req.query.to) };
 
@@ -263,10 +270,19 @@ exports.getSession = catchAsync(async (req, res) => {
 
   const access = editAccess(req.user, session, halaqa);
   const counts = (await sessionCounts([session._id]))(session._id);
+  // الدرجة التعليمية حسب الإصدار الساري وقت الجلسة (تُحسب على الخادم فقط)
+  const scoringSettings = await scoring.loadScoring();
+  const config = scoring.versionAt(scoringSettings, session.completedAt || session.date);
+  for (const row of students) {
+    const checked = homework.filter((h) => String(h.student) === String(row.student._id) && String(h.checkedSession) === String(session._id)).map((h) => h.status);
+    row.score = row.record ? scoring.scoreRecord(row.record, checked, config) : null;
+  }
   res.json({
     success: true,
     data: {
       session: serializeSession(session, halaqa, { counts, rosterSize: roster.filter((item) => item.inHalaqa).length }),
+      review: { correctionStatus: session.correctionStatus || "none", notes: session.reviewNotes || [] },
+      scoring: { version: config.version ?? 0, provisional: Boolean(config.provisional) },
       students,
       canEdit: access.canEdit,
       readOnlyReason: access.canEdit ? null : access.reason,
@@ -302,6 +318,7 @@ exports.saveAttendance = catchAsync(async (req, res) => {
     };
   });
   await FollowUp.bulkWrite(operations, { ordered: false });
+  automation.emit("attendance.recorded", { session: session._id, halaqa: halaqa._id, day: sessionDay(session) });
 
   const counts = (await sessionCounts([session._id]))(session._id);
   res.json({ success: true, message: "تم حفظ الحضور", data: { counts } });
@@ -423,6 +440,11 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
 
   const update = { $set: set };
   if (Object.keys(unset).length) update.$unset = unset;
+  // تعديل بعد إنهاء الجلسة: حفظ لقطة ما قبل التعديل (آخر 20) — لا تُرسل لولي الأمر
+  if (existing && session.status === "completed") {
+    const pick = (({ attendance, memorization, review, farReview, overallGrade, parentNote, mistakeLog }) => ({ attendance, memorization, review, farReview, overallGrade, parentNote, mistakeLog }))(existing.toObject());
+    update.$push = { revisions: { $each: [{ at: new Date(), by: req.user._id, byName: req.user.name, before: pick }], $slice: -20 } };
+  }
   const record = await FollowUp.findOneAndUpdate(
     { report: session._id, student: student._id },
     update,
@@ -517,7 +539,10 @@ exports.updateSession = catchAsync(async (req, res) => {
   if (!session.day) session.day = sessionDay(session);
   await session.save();
   // الإشعارات بعد نجاح الإنهاء فقط (مفاتيح ثابتة تمنع التكرار لو أُعيد فتح الجلسة وإنهاؤها)
-  if (justCompleted) await notifySessionCompleted(session);
+  if (justCompleted) {
+    await notifySessionCompleted(session);
+    automation.emit("session.completed", { session: session._id, halaqa: halaqa._id, day: sessionDay(session) });
+  }
   const counts = (await sessionCounts([session._id]))(session._id);
   res.json({ success: true, message: session.status === "completed" ? "تم إنهاء الجلسة" : "تم الحفظ", data: serializeSession(session, halaqa, { counts }) });
 });

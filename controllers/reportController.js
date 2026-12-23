@@ -8,6 +8,10 @@ const { assertObjectId } = require("../utils/validation");
 const { halaqaFieldScope } = require("../utils/scope");
 const { dayOf, today } = require("../utils/dates");
 const audit = require("../utils/audit");
+const { notify } = require("../utils/notify");
+const automation = require("../utils/automationEngine");
+const Setting = require("../models/settingModel");
+const scoring = require("../utils/reportScoring");
 
 // نطاق المعلم يُحسب من الحلقات المسندة له "حاليًا" (Halaqa.teacher)، وليس من المعلم المخزن وقت إنشاء التقرير.
 // بكده المعلم السابق يفقد الوصول بعد نقل الحلقة، والمعلم الحالي يرى تاريخ حلقته.
@@ -128,14 +132,65 @@ exports.addReviewNote = catchAsync(async (req, res) => {
   if (requested) report.correctionStatus = "requested";
   await report.save();
   await audit.record(req.user, { action: requested ? "report.correction_request" : "report.review_note", entity: { type: "halaqa_report", id: report._id }, summary: requested ? "طلب تصحيح تقرير المعلم" : "إضافة ملاحظة مستقلة على التقرير" });
+  // إشعار معلم الحلقة الحالي (وصاحب التقرير إن اختلف) — الطاقم فقط، ولا يصل لولي الأمر
+  const halaqa = await Halaqa.findById(report.halaqa).select("teacher name").lean();
+  const teachers = [...new Set([halaqa?.teacher, report.createdBy || report.teacher].filter(Boolean).map(String))];
+  const note = report.reviewNotes[report.reviewNotes.length - 1];
+  await notify(teachers.map((user) => ({
+    user, type: "report_review", key: `report:review:${report._id}:${note._id || report.reviewNotes.length}:${user}`,
+    title: requested ? `طلب تصحيح لتقرير ${halaqa?.name || "الحلقة"}` : `ملاحظة مراجعة على تقرير ${halaqa?.name || "الحلقة"}`,
+    body: text, link: `/dashboard/sessions/${report._id}`,
+  })));
+  if (requested) automation.emit("report.correction_requested", { session: report._id, halaqa: report.halaqa, seq: report.reviewNotes.length });
   res.status(201).json({ success: true, data: { correctionStatus: report.correctionStatus, reviewNotes: report.reviewNotes } });
 });
 
 exports.resolveCorrection = catchAsync(async (req, res) => {
   const report = await HalaqaReport.findOne({ ...(await writeScope(req.user)), _id: assertObjectId(req.params.id), correctionStatus: "requested" });
   if (!report) throw new AppError("التقرير غير موجود أو لا يوجد طلب تصحيح صالح", 404);
+  const response = typeof req.body?.response === "string" ? req.body.response.trim() : "";
+  if (response.length > 1000) throw new AppError("الرد بحد أقصى 1000 حرف", 400);
+  // من طلبوا التصحيح منذ آخر رد (لإشعارهم بإتمامه)
+  const notes = report.reviewNotes || [];
+  const lastResponse = notes.map((n) => n.kind).lastIndexOf("correction_response");
+  const requesters = [...new Set(notes.slice(lastResponse + 1).filter((n) => n.kind === "correction_request").map((n) => String(n.by)))];
+  report.reviewNotes.push({ by: req.user._id, byName: req.user.name, kind: "correction_response", text: response || "تم التصحيح" });
   report.correctionStatus = "resolved";
   await report.save();
   await audit.record(req.user, { action: "report.correction_resolved", entity: { type: "halaqa_report", id: report._id }, summary: "اعتماد إتمام تصحيح التقرير بواسطة صاحبه" });
-  res.json({ success: true });
+  const halaqa = await Halaqa.findById(report.halaqa).select("name").lean();
+  const responseNote = report.reviewNotes[report.reviewNotes.length - 1];
+  await notify(requesters.map((user) => ({
+    user, type: "report_review", key: `report:corrected:${report._id}:${responseNote._id || report.reviewNotes.length}:${user}`,
+    title: `صُحّح تقرير ${halaqa?.name || "الحلقة"}`, body: response || "أكمل المعلم التصحيح المطلوب", link: `/dashboard/sessions/${report._id}`,
+  })));
+  automation.emit("report.corrected", { session: report._id, halaqa: report.halaqa, seq: report.reviewNotes.length });
+  res.json({ success: true, data: { correctionStatus: report.correctionStatus, reviewNotes: report.reviewNotes } });
+});
+
+
+// ===== درجات التقرير التعليمي (Phase 07) =====
+const scoringView = (s) => ({
+  current: s.current, visibleToFamily: s.visibleToFamily, versions: s.versions.map((v) => ({ version: v.version, effectiveFrom: v.effectiveFrom, byName: v.byName })),
+  defaults: scoring.DEFAULT, labels: scoring.LABELS, deductionLabels: scoring.DEDUCTION_LABELS,
+});
+// GET /api/reports/scoring — للطاقم (عرض شرح الدرجة)
+exports.getScoring = catchAsync(async (req, res) => res.json({ success: true, data: scoringView(await scoring.loadScoring()) }));
+// PUT /api/reports/scoring { weights, deductions, maxDeduction, min, max, visibleToFamily } — الإدارة؛ كل تغيير إصدار جديد يسري من الآن
+exports.updateScoring = catchAsync(async (req, res) => {
+  const body = req.body || {};
+  const current = await scoring.loadScoring();
+  let next = null;
+  if (body.weights || body.deductions || body.min !== undefined || body.max !== undefined || body.maxDeduction !== undefined) {
+    try { next = scoring.normalize({ ...current.current, ...body, weights: { ...current.current.weights, ...(body.weights || {}) }, deductions: { ...current.current.deductions, ...(body.deductions || {}) } }); } catch (error) { throw new AppError(error.message, 400); }
+  }
+  const versions = [...current.versions];
+  if (next) versions.push({ ...next, version: (versions[versions.length - 1]?.version || 0) + 1, effectiveFrom: new Date(), by: req.user._id, byName: req.user.name });
+  const visibleToFamily = body.visibleToFamily === undefined ? current.visibleToFamily : body.visibleToFamily === true;
+  await Setting.findOneAndUpdate({ key: scoring.KEY }, { value: { versions, visibleToFamily }, updatedBy: req.user._id }, { upsert: true });
+  await audit.record(req.user, {
+    action: "report.scoring", entity: { type: "setting", label: "درجات التقرير التعليمي" }, summary: next ? `إصدار جديد لأوزان درجات التقرير (${versions[versions.length - 1].version})` : "تعديل ظهور الدرجات للأسرة",
+    changes: audit.diff({ ...current.current, visibleToFamily: current.visibleToFamily }, { ...(next || current.current), visibleToFamily }, ["weights", "deductions", "maxDeduction", "min", "max", "visibleToFamily"]),
+  });
+  res.json({ success: true, message: "تم حفظ إعدادات الدرجات", data: scoringView(await scoring.loadScoring()) });
 });
