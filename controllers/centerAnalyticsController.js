@@ -163,6 +163,18 @@ exports.overview = catchAsync(async (req, res) => {
     finance = { current: nowF.totals, previous: prevF.totals, currency: nowF.currency || null };
   }
 
+  // WAED Live: جلسات مباشرة في الفترة ضمن النطاق (اجتماعات الطاقم على مستوى المركز فقط)
+  const { LiveMeeting, LiveParticipation } = require('../models/liveMeetingModel');
+  const liveFilter = { scheduledStart: { $gte: start, $lt: end }, ...(scope.centerWide && !req.query.halaqa ? {} : { halaqa: { $in: scope.ids } }) };
+  const liveRows = await LiveMeeting.find(liveFilter).select('status type startedAt endedAt').lean();
+  const held = liveRows.filter((m) => m.startedAt);
+  const liveParts = held.length ? await LiveParticipation.aggregate([{ $match: { meeting: { $in: held.map((m) => m._id) } } }, { $group: { _id: null, people: { $sum: 1 }, seconds: { $sum: '$totalSeconds' }, disconnects: { $sum: '$disconnects' } } }]) : [];
+  const live = {
+    scheduled: liveRows.length, held: held.length, cancelled: liveRows.filter((m) => m.status === 'cancelled').length,
+    minutes: Math.round(held.reduce((n, m) => n + ((m.endedAt || new Date()) - m.startedAt), 0) / 60000),
+    participants: liveParts[0]?.people || 0, connectedMinutes: Math.round((liveParts[0]?.seconds || 0) / 60), disconnects: liveParts[0]?.disconnects || 0,
+  };
+
   const strip = ({ byHalaqa: _b, ...rest }) => rest;
   const data = {
     period: { from, to }, previousPeriod: prev, scope: scope.centerWide ? 'center' : 'own',
@@ -171,7 +183,7 @@ exports.overview = catchAsync(async (req, res) => {
     supervision: { visits: inPeriod.length, openActions: actions.filter((a) => a.status !== 'done').length, doneActions: actions.filter((a) => a.status === 'done').length, evaluations: evaluations.length },
     training: scope.centerWide ? { enrolled: participants.filter((m) => (m.status || 'enrolled') === 'enrolled').length, completed: participants.filter((m) => m.status === 'completed').length, withdrawn: participants.filter((m) => m.status === 'withdrawn').length } : null,
     byHalaqa, byTeacher: ['admin', 'supervisor'].includes(req.user.role) || scope.centerWide ? byTeacher : [],
-    finance, definitions: DEFINITIONS,
+    finance, live, definitions: DEFINITIONS,
   };
   if (cache.size > 200) cache.delete(cache.keys().next().value);
   cache.set(key, { at: Date.now(), data });

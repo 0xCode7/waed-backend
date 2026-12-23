@@ -312,10 +312,11 @@ exports.saveAttendance = catchAsync(async (req, res) => {
     if (seen.has(student)) throw new AppError("الطالب مكرر في القائمة", 400);
     seen.add(student);
     const attendance = assertAttendance(item.attendance);
+    const attendanceSource = item.source === "live_review" ? "live_review" : "manual";
     return {
       updateOne: {
         filter: { report: session._id, student: new mongoose.Types.ObjectId(student) },
-        update: { $set: { attendance, recordedBy: req.user._id } },
+        update: { $set: { attendance, attendanceSource, recordedBy: req.user._id } },
         upsert: true,
       },
     };

@@ -1,0 +1,25 @@
+# WAED Live — وحدة systemd لخادم LiveKit (مثال؛ لا تُفعَّل إلا بموافقة صريحة)
+# حدود الموارد تعزل خادم الوسائط عن الـAPI وقاعدة البيانات إذا شاركا نفس الخادم في مرحلة تجريبية.
+[Unit]
+Description=LiveKit media server (WAED Live)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=livekit
+Group=livekit
+ExecStart=/usr/local/bin/livekit-server --config /etc/livekit/livekit.yaml
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+# عزل الموارد (عدّلها بعد القياس على الخادم الفعلي)
+CPUQuota=200%
+MemoryMax=1500M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/livekit
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

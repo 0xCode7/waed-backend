@@ -1,0 +1,32 @@
+# WAED Live — مثال إعداد LiveKit (مستضاف ذاتيًا، Apache-2.0). لا تضع مفاتيح حقيقية في المستودع.
+# المرجع: https://docs.livekit.io/home/self-hosting/deployment/
+port: 7880                 # API + WebSocket — خلف nginx (TLS) فقط، لا يُفتح للعالم مباشرة
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  tcp_port: 7881           # ICE/TCP (احتياطي للشبكات التي تمنع UDP)
+  port_range_start: 50000  # ICE/UDP — منفذان تقريبًا لكل مشارك
+  port_range_end: 60000
+  use_external_ip: true
+keys:
+  # يُولَّد على الخادم فقط: livekit-server generate-keys ؛ ويوضع نفس الزوج في LIVEKIT_API_KEY/SECRET لواعد
+  REPLACE_WITH_KEY: REPLACE_WITH_SECRET_AT_LEAST_32_CHARS
+webhook:
+  api_key: REPLACE_WITH_KEY
+  urls:
+    - https://api.example.com/api/live/webhook   # موقّع؛ واعد يتحقق من التوقيع ويرفض غيره
+room:
+  empty_timeout: 600
+  departure_timeout: 60
+  max_participants: 300
+turn:
+  # TURN المدمج لمن خلف جدران نارية مقيدة (مدارس/شبكات جوال)
+  enabled: true
+  domain: turn.example.com
+  tls_port: 5349           # أو 443 إذا خُصص عنوان IP للخادم الإعلامي
+  udp_port: 3478
+  cert_file: /etc/livekit/tls/fullchain.pem
+  key_file: /etc/livekit/tls/privkey.pem
+logging:
+  level: info
+# التسجيل (Egress) غير مفعل ولا يُثبت: التسجيل معطل افتراضيًا بقرار المرحلة.
