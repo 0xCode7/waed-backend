@@ -980,4 +980,4 @@ exports.getOverview = catchAsync(async (req, res) => {
   res.json({ success: true, data: await buildReport({ from: `${end.slice(0, 8)}01`, to: end }) });
 });
 
-module.exports.helpers = { monthLabel, viewLedger, CYCLE_LABELS };
+module.exports.helpers = { monthLabel, viewLedger, CYCLE_LABELS, buildReport };
