@@ -8,6 +8,7 @@ const cleanup = require("./uploadCleanup");
 const initiativeMedia = require("./initiativeMedia");
 const { today, addDays, weekdayOf } = require("./dates");
 const automation = require("./automationEngine");
+const liveJobs = require("./liveJobs");
 
 const MAX_DAILY_ATTEMPTS = 3;
 
@@ -83,6 +84,17 @@ const JOBS = [
       if (!state.due) return null;
       return runLocked("automation-schedule", async () => scheduleEvents(day), { day, attempt: state.attempt, ttlMs: 30 * 60 * 1000 });
     },
+  },
+  // WAED Live: معالجة صندوق أحداث الوسائط المتبقي + المصالحة + التنظيف (تحت نفس قفل الأحداث)
+  {
+    name: "live-events",
+    everyMs: 60 * 1000,
+    run: async () => runLocked("live-events", () => liveJobs.housekeeping(), { ttlMs: 5 * 60 * 1000 }),
+  },
+  {
+    name: "live-reminders",
+    everyMs: 2 * 60 * 1000,
+    run: async () => runLocked("live-reminders", () => liveJobs.reminders(), { ttlMs: 5 * 60 * 1000 }),
   },
 ];
 

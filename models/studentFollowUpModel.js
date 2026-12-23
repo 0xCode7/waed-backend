@@ -12,6 +12,8 @@ const studentFollowUpSchema = new mongoose.Schema({
   },
   // لحظة وصول الطالب الموثّقة: يضبطها الخادم فقط عند تسجيل الوصول الفردي أثناء جلسة اليوم المفتوحة، ولا تُعدّل بعدها.
   arrivedAt: { type: Date },
+  // مصدر قرار الحضور (Phase 08): manual يدوي، live_review اعتمده المعلم بعد مراجعة حضور الجلسة المباشرة. الحضور لا يُكتب تلقائيًا أبدًا.
+  attendanceSource: { type: String, enum: ['manual', 'live_review'] },
   // سجل مراجعات التعديل بعد إنهاء الجلسة (Phase 07): لقطة ما قبل التعديل، آخر 20 فقط — يراها الطاقم فقط
   revisions: {
     type: [{

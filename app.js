@@ -26,6 +26,7 @@ const initiativeRoutes = require("./routes/initiativeRoutes");
 const educationalExpansionRoutes = require("./routes/educationalExpansionRoutes");
 const periodReportRoutes = require("./routes/periodReportRoutes");
 const achievementRoutes = require("./routes/achievementRoutes");
+const liveRoutes = require("./routes/liveRoutes");
 const ops = require("./controllers/opsController");
 const authController = require("./controllers/authController");
 const { notFound, globalError } = require("./middlewares/errorMiddleware");
@@ -50,6 +51,8 @@ app.use(cors({
   // الأصل غير المسموح بيترفض من غير هيدرز CORS بدل ما يرجّع 500
   origin: (origin, callback) => callback(null, !origin || allowedOrigins.has(origin)),
 }));
+// webhook خادم الوسائط يحتاج الجسم الخام للتحقق من التوقيع ← قبل express.json
+app.post("/api/live/webhook", express.raw({ type: ["application/webhook+json", "application/json"], limit: "64kb" }), require("./controllers/liveController").webhook);
 app.use(express.json({ limit: "100kb" }));
 app.use(rejectOperatorKeys);
 
@@ -81,6 +84,7 @@ app.use("/api/initiatives", initiativeRoutes);
 app.use("/api/education-v2", educationalExpansionRoutes);
 app.use("/api/period-reports", periodReportRoutes);
 app.use("/api/achievements", achievementRoutes);
+app.use("/api/live", liveRoutes);
 // إعدادات وحالة المهام التشغيلية (الإدارة)
 app.get("/api/admin/ops/reminders", authController.protect, authController.allowTo("admin"), ops.getReminders);
 app.put("/api/admin/ops/reminders", authController.protect, authController.allowTo("admin"), ops.updateReminders);

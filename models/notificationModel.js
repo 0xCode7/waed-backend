@@ -10,6 +10,8 @@ const NOTIFICATION_TYPES = [
   "listening", "supervision", "training",
   // Phase 07
   "report_review", "period_report", "automation",
+  // Phase 08
+  "live",
 ];
 
 const notificationSchema = new mongoose.Schema({
