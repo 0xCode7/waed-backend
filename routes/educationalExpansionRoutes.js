@@ -14,5 +14,9 @@ r.post('/forms/:id/responses', auth.allowTo('admin','teacher','supervisor'), c.s
 r.get('/responses', auth.allowTo('admin','supervisor','teacher'), c.listResponses); r.get('/responses/:id', auth.allowTo('admin','supervisor','teacher'), c.getResponse);
 r.route('/supervision').get(auth.allowTo('admin','supervisor','teacher'), c.listVisits).post(auth.allowTo('supervisor'), c.createVisit);
 r.get('/supervision/:id', auth.allowTo('admin','supervisor','teacher'), c.getVisit); r.patch('/supervision/:id/improvement/:actionId', auth.allowTo('admin','supervisor','teacher'), c.updateImprovement);
-r.route('/automation/rules').get(auth.allowTo('admin'), c.listRules).post(auth.allowTo('admin'), c.createRule); r.patch('/automation/rules/:id', auth.allowTo('admin'), c.updateRule); r.get('/automation/follow-up', auth.allowTo('admin'), c.listRuns);
+// الأتمتة: الإدارة أو صلاحية «automation» (Phase 07)
+const automationManage = auth.allowPermission('automation');
+r.get('/automation/catalog', automationManage, c.automationCatalog);
+r.route('/automation/rules').get(automationManage, c.listRules).post(automationManage, c.createRule); r.patch('/automation/rules/:id', automationManage, c.updateRule); r.post('/automation/rules/:id/simulate', automationManage, c.simulateRule);
+r.get('/automation/runs', automationManage, c.listRunsPaged); r.post('/automation/runs/:id/retry', automationManage, c.retryRun); r.get('/automation/follow-up', automationManage, c.listRuns);
 module.exports = r;

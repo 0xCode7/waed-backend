@@ -7,6 +7,7 @@ const { scoreAnswers } = require('../utils/formScoring');
 const { canRespond, checkSubject, checkAnswers } = require('../utils/formRules');
 const { pageParams, paginate } = require('../utils/paginate');
 const { notify } = require('../utils/notify');
+const automation = require('../utils/automationEngine');
 const object = (v) => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 const userId = (req) => req.user._id;
 
@@ -175,6 +176,7 @@ exports.updateImprovement = async (req, res) => {
   if (b.dueAt !== undefined) action.dueAt = b.dueAt ? parseDue(b.dueAt) : undefined;
   await visit.save();
   // إنجاز المعلم لإجراء: إشعار المشرف صاحب الزيارة (مرة واحدة لكل إجراء)
+  if (before.status !== 'done' && action.status === 'done') automation.emit('improvement.completed', { action: action._id, visit: visit._id, halaqa: visit.halaqa });
   if (req.user.role === 'teacher' && before.status !== 'done' && action.status === 'done') {
     await notify([{ user: visit.supervisor, type: 'supervision', key: `supervision:done:${action._id}`, title: 'أنجز المعلم إجراء تحسين', body: action.action, link: '/dashboard/education?tab=development' }]);
   }
@@ -184,13 +186,84 @@ exports.updateImprovement = async (req, res) => {
   const fresh = await SupervisionVisit.findById(visit._id).populate(VISIT_POPULATE).lean();
   res.json({ success: true, data: visitView(fresh, req) });
 };
-exports.listRules = async (req, res) => res.json({ success: true, data: await AutomationRule.find().sort('-updatedAt').lean() });
-exports.createRule = async (req, res) => { const item = await AutomationRule.create({ ...object(req.body), enabled: false, createdBy: userId(req) }); res.status(201).json({ success: true, data: item }); };
+// ===== الأتمتة (Phase 07): قواعد من قائمة مسموحة، تفعيل صريح بعد التحقق، سجل تنفيذ، إعادة محاولة ومحاكاة =====
+const rulesDef = require('../utils/automationRules');
+const engine = require('../utils/automationEngine');
+const ruleView = (r) => {
+  const supported = rulesDef.isSupported(r);
+  return { ...r, summary: rulesDef.summary(r), supported, needsActivation: Boolean(r.enabled && !r.activatedAt), active: Boolean(r.enabled && r.activatedAt && supported) };
+};
+// GET /automation/catalog — الأحداث والشروط والإجراءات المسموحة لبناء القواعد
+exports.automationCatalog = async (req, res) => res.json({ success: true, data: { events: rulesDef.EVENTS, actions: rulesDef.ACTIONS, recipients: rulesDef.RECIPIENT_LABELS, placeholders: rulesDef.PLACEHOLDERS } });
+exports.listRules = async (req, res) => res.json({ success: true, data: (await AutomationRule.find().sort('-updatedAt').lean()).map(ruleView) });
+// POST /automation/rules { name, event, action, conditions?, config? } — تُنشأ متوقفة دائمًا
+exports.createRule = async (req, res) => {
+  const b = object(req.body);
+  const name = typeof b.name === 'string' ? b.name.trim().slice(0, 120) : '';
+  if (!name) throw new AppError('اكتب اسم القاعدة', 400);
+  const { conditions, config } = rulesDef.validateRule({ event: b.event, action: b.action, conditions: b.conditions, config: b.config });
+  const item = await AutomationRule.create({ name, event: b.event, action: b.action, conditions, config, enabled: false, createdBy: userId(req) });
+  await audit.record(req.user, { action: 'automation.rule_create', entity: { type: 'automation_rule', id: item._id, label: item.name }, summary: `إنشاء قاعدة أتمتة ${item.name} (متوقفة)` });
+  res.status(201).json({ success: true, data: ruleView(item.toObject()) });
+};
+// PATCH /automation/rules/:id { name?, event?, action?, conditions?, config?, enabled? }
+// التفعيل يتحقق من القاعدة ويسجل activatedAt (القواعد القديمة لا تُنفذ قبل ذلك). تعديل قاعدة مفعلة يُعاد التحقق منه.
 exports.updateRule = async (req, res) => {
-  const before = await AutomationRule.findById(req.params.id).lean(); if (!before) throw new AppError('القاعدة غير موجودة', 404);
-  const b = object(req.body); const set = Object.fromEntries(['name', 'enabled', 'event', 'action', 'config'].filter((k) => b[k] !== undefined).map((k) => [k, b[k]]));
-  const item = await AutomationRule.findByIdAndUpdate(req.params.id, { $set: set }, { new: true, runValidators: true });
-  await audit.record(req.user, { action: 'automation.rule', entity: { type: 'automation_rule', id: item._id, label: item.name }, summary: `تعديل قاعدة الأتمتة ${item.name}`, changes: audit.diff(before, item.toObject(), ['name', 'enabled', 'event', 'action']) });
-  res.json({ success: true, data: item });
+  const rule = await AutomationRule.findById(assertObjectId(req.params.id, 'القاعدة غير موجودة'));
+  if (!rule) throw new AppError('القاعدة غير موجودة', 404);
+  const before = rule.toObject();
+  const b = object(req.body);
+  if (b.name !== undefined) { const name = typeof b.name === 'string' ? b.name.trim().slice(0, 120) : ''; if (!name) throw new AppError('اكتب اسم القاعدة', 400); rule.name = name; }
+  const definitionChanged = ['event', 'action', 'conditions', 'config'].some((k) => b[k] !== undefined);
+  if (definitionChanged) {
+    const next = { event: b.event ?? rule.event, action: b.action ?? rule.action, conditions: b.conditions ?? rule.conditions, config: b.config ?? rule.config };
+    const valid = rulesDef.validateRule(next);
+    Object.assign(rule, { event: next.event, action: next.action, conditions: valid.conditions, config: valid.config });
+    rule.markModified('conditions'); rule.markModified('config');
+  }
+  if (b.enabled === true) {
+    const valid = rulesDef.validateRule(rule.toObject());
+    rule.conditions = valid.conditions; rule.config = valid.config;
+    rule.enabled = true; rule.activatedAt = new Date(); rule.activatedBy = userId(req);
+  } else if (b.enabled === false) { rule.enabled = false; rule.activatedAt = undefined; rule.activatedBy = undefined; }
+  await rule.save();
+  await audit.record(req.user, { action: b.enabled === true ? 'automation.rule_activate' : b.enabled === false ? 'automation.rule_deactivate' : 'automation.rule', entity: { type: 'automation_rule', id: rule._id, label: rule.name }, summary: `${b.enabled === true ? 'تفعيل' : b.enabled === false ? 'إيقاف' : 'تعديل'} قاعدة الأتمتة ${rule.name}`, changes: audit.diff(before, rule.toObject(), ['name', 'enabled', 'event', 'action', 'conditions', 'config']) });
+  res.json({ success: true, data: ruleView(rule.toObject()) });
+};
+// GET /automation/runs?rule=&status=&page=&limit= — سجل التنفيذ
+exports.listRunsPaged = async (req, res) => {
+  const filter = {};
+  if (typeof req.query.rule === 'string' && req.query.rule) filter.rule = assertObjectId(req.query.rule, 'القاعدة غير صحيحة');
+  if (['pending', 'running', 'succeeded', 'failed'].includes(req.query.status)) filter.status = req.query.status;
+  const result = await paginate(AutomationRun, filter, pageParams(req.query), { buildQuery: (q) => q.select('-payload').populate('rule', 'name action event') });
+  res.json({ success: true, data: result.data, pagination: result.pagination });
+};
+// POST /automation/runs/:id/retry — إعادة يدوية لتنفيذ فاشل (حتى بعد استنفاد المحاولات)
+exports.retryRun = async (req, res) => {
+  const run = await AutomationRun.findById(assertObjectId(req.params.id, 'التنفيذ غير موجود')).lean();
+  if (!run) throw new AppError('التنفيذ غير موجود', 404);
+  if (run.status !== 'failed') throw new AppError('يمكن إعادة التنفيذات الفاشلة فقط', 409);
+  const out = await engine.execute(run._id, { force: true });
+  await audit.record(req.user, { action: 'automation.run_retry', entity: { type: 'automation_run', id: run._id }, summary: 'إعادة تنفيذ قاعدة أتمتة يدويًا' });
+  res.json({ success: true, data: out });
+};
+// POST /automation/rules/:id/simulate — محاكاة على أحدث حدث مناسب دون أي تنفيذ أو إشعار
+exports.simulateRule = async (req, res) => {
+  const rule = await AutomationRule.findById(assertObjectId(req.params.id, 'القاعدة غير موجودة')).lean();
+  if (!rule) throw new AppError('القاعدة غير موجودة', 404);
+  const { conditions, config } = rulesDef.validateRule(rule);
+  const HalaqaReport = require('../models/halaqaReportModel');
+  const { today, addDays } = require('../utils/dates');
+  let payload = null;
+  if (['session.completed', 'attendance.recorded', 'report.correction_requested', 'report.corrected'].includes(rule.event)) {
+    const filter = { status: 'completed', ...(conditions.halaqas?.length ? { halaqa: { $in: conditions.halaqas } } : {}) };
+    const s = await HalaqaReport.findOne(filter).sort('-completedAt').select('_id halaqa').lean();
+    if (s) payload = { session: s._id, halaqa: s.halaqa };
+  } else if (rule.event === 'schedule.weekly') payload = { period: { from: addDays(today(), -7), to: addDays(today(), -1) } };
+  else if (rule.event === 'schedule.monthly') { const last = addDays(`${today().slice(0, 8)}01`, -1); payload = { period: { from: `${last.slice(0, 8)}01`, to: last } }; }
+  if (!payload) return res.json({ success: true, data: { available: false, message: 'لا يوجد حدث سابق مناسب للمحاكاة؛ ستُنفذ القاعدة عند وقوع الحدث.' } });
+  const { runAction } = require('../utils/automationActions');
+  const result = await runAction({ rule: { ...rule, conditions, config }, event: rule.event, payload, run: { _id: 'simulation' }, dryRun: true });
+  res.json({ success: true, data: { available: true, payload, result } });
 };
 exports.listRuns = async (req, res) => res.json({ success: true, data: await AutomationRun.find({ status: { $in: ['pending','failed'] } }).populate('rule','name action').sort('-updatedAt').limit(200).lean() });

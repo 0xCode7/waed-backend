@@ -54,7 +54,7 @@ test('forms are versioned and unapproved evaluation/automation defaults stay off
   assert.equal(form.status, 201); assert.equal(form.json.data.status, 'draft'); assert.equal(form.json.data.mandatory, false);
   const updated = await h.api('PATCH', `/education-v2/forms/${form.json.data._id}`, { token: c.AT, body: { sections: [{ title: 'نسخة ثانية', fields: [] }] } });
   assert.equal(updated.json.data.currentVersion, 2); assert.equal(updated.json.data.versions.length, 2);
-  const rule = await h.api('POST', '/education-v2/automation/rules', { token: c.AT, body: { name: 'قاعدة تجريبية', enabled: true, event: 'session.completed', action: 'notification.send' } });
+  const rule = await h.api('POST', '/education-v2/automation/rules', { token: c.AT, body: { name: 'قاعدة تجريبية', enabled: true, event: 'session.completed', action: 'notification.send', config: { recipients: ['teacher'], title: 'اكتملت جلسة {halaqa}' } } });
   assert.equal(rule.status, 201); assert.equal(rule.json.data.enabled, false);
   assert.equal(await FormTemplate.countDocuments({ status: 'published' }), 0); assert.equal(await AutomationRule.countDocuments({ enabled: true }), 0);
   assert.equal((await h.api('POST', '/education-v2/automation/rules', { token: c.TT, body: { name: 'ممنوع' } })).status, 403);

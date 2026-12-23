@@ -1107,6 +1107,7 @@ exports.updateParticipant = catchAsync(async (req, res) => {
   }
   const becameComplete = before.status !== "completed" && member.status === "completed";
   await program.save();
+  if (becameComplete) require("../utils/automationEngine").emit("training.completed", { program: program._id, member: member._id, user: member.user });
   if (becameComplete) await notify([{ user: member.user, type: 'training', key: `training:completed:${program._id}:${member._id}`, title: 'أتممت البرنامج التدريبي', body: program.name, link: '/dashboard/education?tab=development' }]);
   await audit.record(req.user, {
     action: "program.participant", entity: { type: "program", id: program._id, label: program.name }, summary: `تحديث مشاركة متدرب في ${program.name}`,
