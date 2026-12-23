@@ -219,6 +219,9 @@ exports.listSessions = catchAsync(async (req, res) => {
     teacher: session.teacher ? { _id: session.teacher._id, name: session.teacher.name } : null,
     generalTopic: session.generalTopic || null,
     counts: countsFor(session._id),
+    correctionStatus: session.correctionStatus || "none",
+    reviewCount: (session.reviewNotes || []).length,
+    lastReview: session.reviewNotes?.length ? { kind: session.reviewNotes.at(-1).kind, byName: session.reviewNotes.at(-1).byName, at: session.reviewNotes.at(-1).at } : null,
   }));
   res.json({ success: true, results: data.length, total, page, pages: Math.ceil(total / limit), data });
 });

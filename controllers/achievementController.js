@@ -38,7 +38,10 @@ async function canSee(user, student) {
 
 // GET /api/achievements/:studentId
 exports.forStudent = catchAsync(async (req, res) => {
-  const student = await Student.findById(assertObjectId(req.params.studentId, 'الطالب غير صحيح')).select('fullName parent userAccount halaqa').lean();
+  // «me» للطالب نفسه (حسابه مرتبط بسجل طالب واحد)
+  const student = req.params.studentId === 'me' && req.user.role === 'student'
+    ? await Student.findOne({ userAccount: req.user._id }).select('fullName parent userAccount halaqa').lean()
+    : await Student.findById(assertObjectId(req.params.studentId, 'الطالب غير صحيح')).select('fullName parent userAccount halaqa').lean();
   if (!student || !(await canSee(req.user, student))) throw new AppError('الطالب غير موجود أو ليس ضمن صلاحياتك', 404);
   const [entries, listening, awards] = await Promise.all([
     InitiativeEntry.find({ student: student._id, status: 'approved' }).select('day initiative').lean(),
