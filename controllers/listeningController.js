@@ -10,10 +10,14 @@ const { scopedHalaqaIds } = require('../utils/scope');
 const { ayahCount, surahName } = require('../utils/quran');
 const { notify } = require('../utils/notify');
 const { pageParams, paginate } = require('../utils/paginate');
+const { ayahDurationMs } = require('../utils/ayahDuration');
 
 const EDITION = /^ar\.[a-z0-9._-]+$/i;
-// أقل زمن مقبول لاكتمال دورة: ثانية لكل آية (محافظ جدًا حتى مع سرعة 1.5× وأقصر الآيات) — يمنع تسجيل اكتمال فوري
-const MIN_MS_PER_AYAH = 1000;
+// أقل زمن بين انتهاء آيتين متتاليتين (600ms): أقصر الآيات بسرعة 1.5× تبقى فوقه، والاكتمال الفوري أو المتوازي مستحيل
+const MIN_MS_PER_AYAH = 600;
+// أقصى سرعة في المشغل وهامش توقيت الشبكة: أقل فاصل مقبول = مدة الآية ÷ 1.5 × 0.85
+const MAX_SPEED = 1.5;
+const TIMING_TOLERANCE = 0.85;
 const MAX_STUDENTS = 300;
 const object = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 const POPULATE = [{ path: 'student', select: 'fullName' }, { path: 'halaqa', select: 'name' }, { path: 'assignedBy', select: 'name' }];
@@ -28,9 +32,11 @@ async function scopeFilter(user) {
 }
 
 const STATUS = {
-  active: { cancelledAt: { $exists: false }, completedAt: { $exists: false } },
-  completed: { completedAt: { $exists: true } },
-  cancelled: { cancelledAt: { $exists: true } },
+  active: () => ({ cancelledAt: { $exists: false }, completedAt: { $exists: false } }),
+  // المتأخر: جارٍ وموعده مضى — يُحسب على الخادم فيكون الإجمالي دقيقًا مع الترقيم
+  overdue: () => ({ cancelledAt: { $exists: false }, completedAt: { $exists: false }, dueAt: { $lt: new Date() } }),
+  completed: () => ({ completedAt: { $exists: true } }),
+  cancelled: () => ({ cancelledAt: { $exists: true } }),
 };
 const stateOf = (x, now = Date.now()) => {
   if (x.cancelledAt) return 'cancelled';
@@ -39,7 +45,7 @@ const stateOf = (x, now = Date.now()) => {
   if (x.completedRepeats > 0 || x.currentAyah) return 'in_progress';
   return 'not_started';
 };
-const view = (x) => ({ ...x, state: stateOf(x), roundStartedAt: undefined, idempotencyKey: undefined });
+const view = (x) => ({ ...x, state: stateOf(x), roundStartedAt: undefined, roundAyahAt: undefined, idempotencyKey: undefined });
 
 const int = (v, label, min, max) => {
   const n = Number(v);
@@ -49,7 +55,7 @@ const int = (v, label, min, max) => {
 
 // GET /education-v2/listening?status=&student=&halaqa=&page=&limit=
 exports.listListening = async (req, res) => {
-  const filter = { ...(await scopeFilter(req.user)), ...(STATUS[req.query.status] || {}) };
+  const filter = { ...(await scopeFilter(req.user)), ...(STATUS[req.query.status]?.() || {}) };
   // فلاتر إضافية داخل النطاق فقط (لا توسّعه)
   if (typeof req.query.student === 'string' && req.query.student) filter.student = filter.student ? { $in: filter.student.$in.filter((id) => String(id) === req.query.student) } : assertObjectId(req.query.student, 'الطالب غير صحيح');
   if (typeof req.query.halaqa === 'string' && req.query.halaqa) {
@@ -149,9 +155,12 @@ exports.updateListening = async (req, res) => {
   res.json({ success: true, data: view((await ListeningAssignment.findById(item._id).populate(POPULATE).lean())) });
 };
 
-// PATCH /education-v2/listening/:id/progress { round, currentAyah?, currentTime?, repeatCompleted? } — الطالب أو ولي الأمر فقط
-// - round = رقم الدورة التي يستمع إليها العميل (completedRepeats + 1). التكرار أو الترتيب الخاطئ لا يضيف شيئًا.
-// - الاكتمال يُقبل فقط بعد مرور حد أدنى من الزمن منذ بداية الدورة كما سجلها الخادم.
+// PATCH /education-v2/listening/:id/progress { round, ayahEnded?, currentAyah?, currentTime? } — الطالب أو ولي الأمر فقط
+// الاكتمال لا يُرسل مباشرة: يُبنى على الخادم من نقاط تأكيد «انتهت الآية n» يرسلها المشغل عند انتهاء كل آية.
+// - تُقبل نقطة التأكيد فقط إن كانت الآية التالية بالترتيب في الدورة الحالية (round = completedRepeats + 1)،
+//   وبعد حد أدنى من الزمن منذ النقطة السابقة (أو بداية الدورة). القفز للأمام مرفوض، وإعادة آية سابقة لا تضيف شيئًا.
+// - تأكيد آخر آية في المقطع يُتم الدورة ذريًا مرة واحدة. لا يوجد طريق لتسجيل اكتمال يدويًا.
+// هذا يجعل تسجيل الاكتمال يتطلب نفس التسلسل والزمن الذي يتطلبه الاستماع عبر المشغل، لكنه لا يثبت الانتباه.
 exports.progressListening = async (req, res) => {
   if (STAFF.includes(req.user.role)) throw new AppError('يسجل التقدم الطالب أو ولي الأمر أثناء الاستماع', 403);
   const id = assertObjectId(req.params.id, 'الواجب غير موجود');
@@ -160,36 +169,42 @@ exports.progressListening = async (req, res) => {
   if (item.cancelledAt) throw new AppError('أُلغي هذا الواجب', 409);
   const b = object(req.body);
   const now = new Date();
-  if (item.completedAt) return res.json({ success: true, counted: false, data: view(item.toObject()) });
+  if (item.completedAt) return res.json({ success: true, counted: false, accepted: false, data: view(item.toObject()) });
 
+  const round = Number(b.round);
   const set = { lastProgressAt: now };
-  if (Number.isInteger(b.currentAyah) && b.currentAyah >= item.fromAyah && b.currentAyah <= item.toAyah) set.currentAyah = b.currentAyah;
   if (Number.isFinite(b.currentTime) && b.currentTime >= 0 && b.currentTime <= 3600) set.currentTime = b.currentTime;
-  // بداية الدورة يحددها الخادم عند أول تقدم فيها
   await ListeningAssignment.updateOne({ _id: id }, { $set: set });
+  // بداية الدورة يحددها الخادم عند أول تقدم فيها
   await ListeningAssignment.updateOne({ _id: id, roundStartedAt: { $exists: false } }, { $set: { roundStartedAt: now } });
 
-  let counted = false;
-  if (b.repeatCompleted === true) {
-    const round = Number(b.round);
+  let accepted = false; let counted = false;
+  if (Number.isInteger(b.ayahEnded) && round === item.completedRepeats + 1) {
     const fresh = await ListeningAssignment.findById(id).lean();
-    const minMs = (item.toAyah - item.fromAyah + 1) * MIN_MS_PER_AYAH;
-    if (round === fresh.completedRepeats + 1 && fresh.roundStartedAt && now - new Date(fresh.roundStartedAt) >= minMs) {
-      // تحديث ذري مشروط بالعدد الحالي: الطلبات المتكررة أو المتزامنة لنفس الدورة لا تُحتسب مرتين
-      const updated = await ListeningAssignment.findOneAndUpdate(
-        { _id: id, completedRepeats: round - 1, completedAt: { $exists: false }, cancelledAt: { $exists: false } },
-        { $inc: { completedRepeats: 1 }, $unset: { roundStartedAt: 1 }, $set: { currentAyah: item.fromAyah, currentTime: 0 } },
-        { returnDocument: 'after' },
-      );
+    const last = fresh.roundAyah ?? item.fromAyah - 1;
+    const since = new Date(fresh.roundAyahAt || fresh.roundStartedAt || now).getTime();
+    // المدة الفعلية للآية (من ترويسة الملف) تحدد أقل فاصل مقبول؛ وإن تعذرت يبقى الحد الأدنى العام
+    const duration = b.ayahEnded === last + 1 && b.ayahEnded <= item.toAyah ? await ayahDurationMs(item.reciter, item.surah, b.ayahEnded) : null;
+    const minGap = Math.max(MIN_MS_PER_AYAH, duration ? (duration / MAX_SPEED) * TIMING_TOLERANCE : 0);
+    if (b.ayahEnded === last + 1 && b.ayahEnded <= item.toAyah && now.getTime() - since >= minGap) {
+      const finishing = b.ayahEnded === item.toAyah;
+      // شرط ذري على آخر نقطة: الطلبات المكررة أو المتزامنة لا تتقدم مرتين
+      const cond = { _id: id, completedRepeats: round - 1, completedAt: { $exists: false }, cancelledAt: { $exists: false }, ...(fresh.roundAyah === undefined ? { roundAyah: { $exists: false } } : { roundAyah: last }) };
+      const update = finishing
+        // الدورة التالية تبدأ لحظة انتهاء هذه (لا يُنتظر طلب «بداية» قد يصل قبل هذا التحديث)
+        ? { $inc: { completedRepeats: 1 }, $unset: { roundAyah: 1, roundAyahAt: 1 }, $set: { currentAyah: item.fromAyah, currentTime: 0, roundStartedAt: now } }
+        : { $set: { roundAyah: b.ayahEnded, roundAyahAt: now, currentAyah: b.ayahEnded + 1, currentTime: 0 } };
+      const updated = await ListeningAssignment.findOneAndUpdate(cond, update, { returnDocument: 'after' });
       if (updated) {
-        counted = true;
-        if (updated.completedRepeats >= updated.repeats) {
+        accepted = true;
+        counted = finishing;
+        if (finishing && updated.completedRepeats >= updated.repeats) {
           const done = await ListeningAssignment.findOneAndUpdate({ _id: id, completedAt: { $exists: false } }, { $set: { completedAt: now } }, { returnDocument: 'after' });
           if (done) {
             const student = await Student.findById(done.student).select('fullName parent').lean();
             await notify([
               { user: done.assignedBy, type: 'listening', key: `listening:done:${done._id}:teacher`, title: `أكمل ${student?.fullName || 'الطالب'} واجب الاستماع`, body: `سورة ${surahName(done.surah)} من الآية ${done.fromAyah} إلى ${done.toAyah}`, link: '/dashboard/education?tab=listening' },
-              student?.parent && String(student.parent) !== String(req.user._id) && { user: student.parent, type: 'listening', key: `listening:done:${done._id}:parent`, title: `أكمل ${student.fullName} واجب الاستماع`, body: `سورة ${surahName(done.surah)}`, link: "/dashboard/listening" },
+              student?.parent && String(student.parent) !== String(req.user._id) && { user: student.parent, type: 'listening', key: `listening:done:${done._id}:parent`, title: `أكمل ${student.fullName} واجب الاستماع`, body: `سورة ${surahName(done.surah)}`, link: '/dashboard/listening' },
             ].filter(Boolean));
           }
         }
@@ -197,7 +212,7 @@ exports.progressListening = async (req, res) => {
     }
   }
   const out = await ListeningAssignment.findById(id).populate(POPULATE).lean();
-  res.json({ success: true, counted, data: view(out) });
+  res.json({ success: true, accepted, counted, data: view(out) });
 };
 
 module.exports.MIN_MS_PER_AYAH = MIN_MS_PER_AYAH;

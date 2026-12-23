@@ -1,4 +1,6 @@
 require("dotenv").config({ path: "config/.env" });
+// الطلبات الخارجية (مثل قائمة القراء): تفضيل IPv4 حتى لا تنتظر fetch مسار IPv6 غير متاح على الخادم
+require("dns").setDefaultResultOrder("ipv4first");
 const { dbConnection } = require("./config/db");
 const app = require("./app");
 const scheduler = require("./utils/scheduler");

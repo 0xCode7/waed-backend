@@ -71,31 +71,64 @@ test('listening creation: no cross-halaqa targets, no fabricated completion, val
   c.cleanup = [forged.json.data[0]._id, whole.json.data[0]._id];
 });
 
-test('listening progress: only the family, ordered rounds, minimum time, no duplicate counting', async () => {
+// يحاكي مرور الوقت بين نقاط التأكيد (الحد الأدنى من الخادم) دون انتظار حقيقي
+const ago = (id, field) => ListeningAssignment.updateOne({ _id: id }, { $set: { [field]: new Date(Date.now() - 60000) } });
+async function hear(path, token, id, round, ayahs) {
+  const results = [];
+  for (const ayah of ayahs) {
+    const doc = await ListeningAssignment.findById(id).lean();
+    await ago(id, doc.roundAyahAt ? 'roundAyahAt' : 'roundStartedAt');
+    results.push((await api('PATCH', path, token, { round, ayahEnded: ayah })).json);
+  }
+  return results;
+}
+
+test('listening progress: only the family, ordered ayah checkpoints, minimum time, no manual completion', async () => {
   const path = `/education-v2/listening/${c.asgA}/progress`;
-  assert.equal((await api('PATCH', path, c.tAT, { currentAyah: 2 })).status, 403);
-  assert.equal((await api('PATCH', `/education-v2/listening/${c.asgB}/progress`, c.pAT, { currentAyah: 2 })).status, 404);
-  const start = await api('PATCH', path, c.stuAT, { round: 1, currentAyah: 1, currentTime: 0 });
+  assert.equal((await api('PATCH', path, c.tAT, { round: 1, ayahEnded: 1 })).status, 403);
+  assert.equal((await api('PATCH', `/education-v2/listening/${c.asgB}/progress`, c.pAT, { round: 1, ayahEnded: 1 })).status, 404);
+  const start = await api('PATCH', path, c.stuAT, { round: 1, currentTime: 0 });
   assert.equal(start.status, 200); assert.equal(start.json.counted, false);
-  // اكتمال فوري مرفوض
-  assert.equal((await api('PATCH', path, c.stuAT, { round: 1, repeatCompleted: true })).json.counted, false);
-  await ListeningAssignment.updateOne({ _id: c.asgA }, { $set: { roundStartedAt: new Date(Date.now() - 60000) } });
-  // رقم دورة خاطئ لا يُحتسب
-  assert.equal((await api('PATCH', path, c.stuAT, { round: 2, repeatCompleted: true })).json.counted, false);
-  // طلبات متزامنة لنفس الدورة: تُحتسب مرة واحدة فقط
-  const both = await Promise.all([1, 2, 3].map(() => api('PATCH', path, c.stuAT, { round: 1, repeatCompleted: true })));
-  assert.equal(both.filter((r) => r.json.counted).length, 1);
+  // لا يوجد تسجيل اكتمال يدوي: الحقول القديمة تُتجاهل تمامًا
+  await ago(c.asgA, 'roundStartedAt');
+  const manual = await api('PATCH', path, c.pAT, { round: 1, repeatCompleted: true, completedRepeats: 2, completedAt: new Date(), currentAyah: 7 });
+  assert.equal(manual.json.counted, false); assert.equal(manual.json.accepted, false);
+  // نقطة فورية بلا زمن كافٍ مرفوضة
+  await api('PATCH', path, c.stuAT, { round: 1, ayahEnded: 1 });
+  const instant = await api('PATCH', path, c.stuAT, { round: 1, ayahEnded: 2 });
+  assert.equal(instant.json.accepted, false, 'second checkpoint without the minimum gap is rejected');
+  // القفز للأمام وآخر آية مباشرة مرفوضان
+  await ago(c.asgA, 'roundAyahAt');
+  assert.equal((await api('PATCH', path, c.stuAT, { round: 1, ayahEnded: 7 })).json.accepted, false);
+  assert.equal((await api('PATCH', path, c.stuAT, { round: 1, ayahEnded: 4 })).json.accepted, false);
+  // رقم دورة خاطئ لا يتقدم
+  assert.equal((await api('PATCH', path, c.stuAT, { round: 2, ayahEnded: 2 })).json.accepted, false);
+  // الاستماع المتصل للمقطع يُتم الدورة مرة واحدة
+  const r1 = await hear(path, c.stuAT, c.asgA, 1, [2, 3, 4, 5, 6, 7]);
+  assert.ok(r1.every((x) => x.accepted)); assert.equal(r1.at(-1).counted, true);
   assert.equal((await ListeningAssignment.findById(c.asgA)).completedRepeats, 1);
-  // قيم خارج المقطع تُتجاهل
-  await api('PATCH', path, c.pAT, { round: 2, currentAyah: 99, currentTime: -5 });
-  const mid = await ListeningAssignment.findById(c.asgA).lean();
-  assert.notEqual(mid.currentAyah, 99); assert.ok(mid.currentTime >= 0);
-  await ListeningAssignment.updateOne({ _id: c.asgA }, { $set: { roundStartedAt: new Date(Date.now() - 60000) } });
-  const done = await api('PATCH', path, c.pAT, { round: 2, repeatCompleted: true });
-  assert.equal(done.json.counted, true); assert.equal(done.json.data.state, 'completed');
+  // الدورة التالية تبدأ لحظة انتهاء السابقة حتى لو لم يصل طلب «بداية» (سباق المشغل)
+  assert.ok((await ListeningAssignment.findById(c.asgA).lean()).roundStartedAt, 'next round starts when the previous one ends');
+  // تكرار آخر نقطة أو طلبات متزامنة لنفس الآية لا تُحتسب مرتين
+  await hear(path, c.pAT, c.asgA, 2, [1, 2, 3, 4, 5, 6]);
+  await ago(c.asgA, 'roundAyahAt');
+  const both = await Promise.all([1, 2, 3].map(() => api('PATCH', path, c.pAT, { round: 2, ayahEnded: 7 })));
+  assert.equal(both.filter((r) => r.json.counted).length, 1);
+  const done = await ListeningAssignment.findById(c.asgA).lean();
+  assert.equal(done.completedRepeats, 2); assert.ok(done.completedAt);
   // بعد الاكتمال لا يتغير شيء
-  assert.equal((await api('PATCH', path, c.pAT, { round: 3, repeatCompleted: true })).json.counted, false);
-  assert.equal((await ListeningAssignment.findById(c.asgA)).completedRepeats, 2);
+  assert.equal((await api('PATCH', path, c.pAT, { round: 3, ayahEnded: 1 })).json.accepted, false);
+});
+
+test('overdue totals are computed on the server, beyond any page size', async () => {
+  const base = { student: c.sA._id, halaqa: c.hA._id, assignedBy: c.tA._id, reciter: 'ar.alafasy', surah: 1, fromAyah: 1, toAyah: 1 };
+  await ListeningAssignment.insertMany(Array.from({ length: 130 }, () => ({ ...base, dueAt: new Date(Date.now() - 86400000) })));
+  await ListeningAssignment.insertMany(Array.from({ length: 3 }, () => ({ ...base, dueAt: new Date(Date.now() - 86400000), completedAt: new Date() })));
+  const res = await api('GET', '/education-v2/listening?status=overdue&limit=1', c.tAT);
+  assert.equal(res.json.pagination.total, 130);
+  assert.equal(res.json.data[0].state, 'overdue');
+  assert.equal((await api('GET', '/education-v2/listening?status=overdue&limit=1', c.tBT)).json.pagination.total, 0);
+  await ListeningAssignment.deleteMany({ ...base, dueAt: { $lt: new Date() } });
 });
 
 test('listening management: staff can cancel within scope only', async () => {
