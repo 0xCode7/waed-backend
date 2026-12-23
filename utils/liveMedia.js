@@ -86,4 +86,12 @@ async function tryCall(fn, ...args) {
   try { return await call(fn, ...args); } catch { return null; }
 }
 
-module.exports = { config, configured, call, tryCall, setDriver, SOURCES, unavailable, enabled: () => Boolean(driver) || configured() };
+// المصدر الوحيد لحالة «WAED Live مفعّل»: خادم الوسائط مهيأ في البيئة (LIVEKIT_URL/KEY/SECRET).
+// بدونه تبقى الميزة خاملة بالكامل (لا كتابة، لا إشعارات، لا مهام). الـdriver الوهمي في الاختبارات لا يفعّلها وحده.
+const enabled = () => configured();
+const DISABLED_MESSAGE = 'خدمة البث المباشر (WAED Live) غير مفعّلة حاليًا على المنصة.';
+function assertEnabled() {
+  if (!enabled()) throw new AppError(DISABLED_MESSAGE, 503, 'LIVE_DISABLED');
+}
+
+module.exports = { config, configured, call, tryCall, setDriver, SOURCES, unavailable, enabled, assertEnabled, DISABLED_MESSAGE };

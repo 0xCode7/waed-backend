@@ -18,6 +18,7 @@ async function endMeeting(m, reason, at = new Date()) {
 }
 
 async function housekeeping() {
+  if (!media.enabled()) return { skipped: 'disabled' }; // الميزة خاملة: لا معالجة ولا مصالحة ولا تنظيف
   const out = { events: await events.processPending(), reconcile: null, ended: 0, expired: 0 };
   if (await LiveMeeting.exists({ status: 'live' })) out.reconcile = await events.reconcile();
   const now = Date.now();
@@ -41,6 +42,7 @@ async function hasPeople(m) {
 }
 
 async function reminders() {
+  if (!media.enabled()) return { skipped: 'disabled' };
   const now = new Date();
   const soon = new Date(now.getTime() + 15 * 60 * 1000);
   const due = await LiveMeeting.find({ status: 'scheduled', scheduledStart: { $gte: now, $lte: soon }, reminderSentAt: null }).limit(50);
@@ -54,4 +56,4 @@ async function reminders() {
   return { sent };
 }
 
-module.exports = { housekeeping, reminders, endMeeting };
+module.exports = { housekeeping, reminders, endMeeting, enabled: () => media.enabled() };

@@ -32,7 +32,8 @@ const meetingSchema = new Schema({
   audienceRoles: [{ type: String, enum: ['admin', 'supervisor', 'teacher'] }], // اجتماعات الطاقم: أدوار مدعوة كاملة
   settings: {
     waitingRoom: { type: Boolean, default: false },
-    allowParents: { type: Boolean, default: true }, // ولي الأمر يدخل مرافقًا لابنه المدعو (بتسمية واضحة)
+    // ولي الأمر يدخل مرافقًا لابنه المدعو (بتسمية واضحة). الافتراضي: مفعّل للتسميع الفردي فقط (يحدده الـcontroller)، ويغيره المضيف لكل اجتماع
+    allowParents: { type: Boolean, default: false },
     studentVideo: { type: Boolean, default: false }, // الافتراضي صوت فقط لتوفير البيانات
     studentScreenShare: { type: Boolean, default: false },
     chat: { type: Boolean, default: true },

@@ -51,7 +51,7 @@ function relation(user, meeting, profile) {
     const mine = profile.students.filter((s) => (meeting.type === 'halaqa' && idStr(s.halaqa) === halaqa && halaqa) || has(meeting.invitedStudents, s._id));
     if (mine.length || (meeting.type === 'temporary' && invited)) Object.assign(out, { view: true, join: true, students: mine.map((s) => s._id), label: 'طالب' });
   }
-  if (profile.role === 'parent' && FAMILY_TYPES.includes(meeting.type) && meeting.settings?.allowParents !== false) {
+  if (profile.role === 'parent' && FAMILY_TYPES.includes(meeting.type) && meeting.settings?.allowParents === true) {
     const kids = profile.students.filter((s) => (meeting.type === 'halaqa' && idStr(s.halaqa) === halaqa && halaqa) || has(meeting.invitedStudents, s._id));
     if (kids.length) Object.assign(out, { view: true, join: true, students: kids.map((s) => s._id), label: `ولي أمر: ${kids.map((s) => s.fullName).join('، ')}` });
   }
@@ -80,7 +80,7 @@ function visibleFilter(user, profile) {
     return { type: { $ne: 'staff' }, $or: [{ type: 'halaqa', halaqa: { $in: halaqas } }, { invitedStudents: { $in: ids } }, { type: 'temporary', invitedUsers: uid }] };
   }
   if (profile.role === 'parent') {
-    return { type: { $in: FAMILY_TYPES }, 'settings.allowParents': { $ne: false }, $or: [{ type: 'halaqa', halaqa: { $in: halaqas } }, { invitedStudents: { $in: ids } }] };
+    return { type: { $in: FAMILY_TYPES }, 'settings.allowParents': true, $or: [{ type: 'halaqa', halaqa: { $in: halaqas } }, { invitedStudents: { $in: ids } }] };
   }
   return { _id: null };
 }
@@ -123,7 +123,7 @@ async function recipientsOf(meeting) {
       const students = await Student.find({ $or: or, active: true }).select('userAccount parent').lean();
       for (const s of students) {
         if (s.userAccount) ids.add(idStr(s.userAccount));
-        if (meeting.settings?.allowParents !== false && FAMILY_TYPES.includes(meeting.type) && s.parent) ids.add(idStr(s.parent));
+        if (meeting.settings?.allowParents === true && FAMILY_TYPES.includes(meeting.type) && s.parent) ids.add(idStr(s.parent));
       }
     }
     if (meeting.halaqa && meeting.type === 'halaqa') {

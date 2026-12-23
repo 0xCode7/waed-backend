@@ -32,7 +32,6 @@ const text = (v, max, label, required = false) => {
   if (typeof v !== 'string' || v.trim().length > max) throw new AppError(`${label} غير صحيح`, 400);
   return v.trim();
 };
-const bool = (v, def) => (v === undefined ? def : v === true);
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ===== حدود معدل بسيطة في الذاكرة (عملية واحدة، مثل rateLimiter) =====
@@ -58,6 +57,14 @@ function wake(meetingId, userId) {
     if (key.startsWith(prefix) && (!userId || key === `${meetingId}:${userId}`)) { set.forEach((fn) => fn()); waiters.delete(key); }
   }
 }
+
+// ===== حالة التفعيل =====
+// GET /api/live/status — للواجهة: إظهار الميزة أو إخفاؤها بالكامل
+exports.status = (req, res) => res.json({ success: true, data: { enabled: media.enabled() } });
+// يسبق أي قراءة أو كتابة: الميزة خاملة حتى تهيئة خادم الوسائط (503 واضح قبل أي كتابة)
+exports.requireEnabled = (req, res, next) => {
+  try { media.assertEnabled(); next(); } catch (e) { next(e); }
+};
 
 // ===== تحميل وصلاحيات =====
 async function load(req, id, { need = 'view' } = {}) {
@@ -193,11 +200,17 @@ async function parseInput(req, body, { partial = false, existing = null } = {}) 
     const max = s.maxParticipants === undefined ? cur.maxParticipants ?? 60 : Number(s.maxParticipants);
     if (!Number.isInteger(max) || max < 2 || max > 300) throw new AppError('الحد الأقصى للمشاركين بين 2 و300', 400);
     if (s.speakingMode !== undefined && !['open', 'restricted'].includes(s.speakingMode)) throw new AppError('وضع التحدث غير صحيح', 400);
-    out.settings = {
-      waitingRoom: bool(s.waitingRoom, cur.waitingRoom ?? false), allowParents: bool(s.allowParents, cur.allowParents ?? true),
-      studentVideo: bool(s.studentVideo, cur.studentVideo ?? false), studentScreenShare: bool(s.studentScreenShare, cur.studentScreenShare ?? false),
-      chat: bool(s.chat, cur.chat ?? true), speakingMode: s.speakingMode || cur.speakingMode || 'open', maxParticipants: max,
+    // القيم غير المرسلة تبقى كما هي (تعديل) أو تأخذ افتراضي النوع (إنشاء) — لا نكتب undefined فوق الافتراضي
+    const pick = (key, value) => (value === undefined ? cur[key] : value);
+    const settings = {
+      waitingRoom: pick('waitingRoom', s.waitingRoom === undefined ? undefined : s.waitingRoom === true),
+      allowParents: pick('allowParents', s.allowParents === undefined ? undefined : s.allowParents === true),
+      studentVideo: pick('studentVideo', s.studentVideo === undefined ? undefined : s.studentVideo === true),
+      studentScreenShare: pick('studentScreenShare', s.studentScreenShare === undefined ? undefined : s.studentScreenShare === true),
+      chat: pick('chat', s.chat === undefined ? undefined : s.chat === true),
+      speakingMode: pick('speakingMode', s.speakingMode), maxParticipants: max,
     };
+    out.settings = Object.fromEntries(Object.entries(settings).filter(([, v]) => v !== undefined));
   }
   const type = out.type || existing?.type;
   if (!partial || body.halaqa !== undefined) out.halaqa = body.halaqa ? (isId(body.halaqa) ? body.halaqa : (() => { throw new AppError('الحلقة غير صحيحة', 400); })()) : null;
@@ -226,11 +239,12 @@ async function parseInput(req, body, { partial = false, existing = null } = {}) 
 }
 
 const defaultSettings = (type) => ({
-  waitingRoom: type === 'temporary', allowParents: true, studentVideo: false, studentScreenShare: false,
+  waitingRoom: type === 'temporary', allowParents: type === 'recitation_individual', studentVideo: false, studentScreenShare: false,
   chat: true, speakingMode: type === 'halaqa' || type === 'recitation_group' ? 'restricted' : 'open', maxParticipants: 60,
 });
 
 async function sendInvites(meeting, actor, kind) {
+  if (!media.enabled()) return 0; // الميزة خاملة: لا دعوات ولا تذكير ولا إشعارات تغيير/بدء
   const users = await recipientsOf(meeting);
   if (!users.length) return 0;
   const when = new Intl.DateTimeFormat('ar-EG', { timeZone: meeting.timezone || 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(meeting.scheduledStart);
@@ -312,7 +326,11 @@ async function startMeeting(user, meeting) {
   await media.call('createRoom', meeting.roomName, { maxParticipants: meeting.settings?.maxParticipants || 60 });
   const now = new Date();
   const next = await LiveMeeting.findOneAndUpdate({ _id: meeting._id, status: 'scheduled' }, { $set: { status: 'live', startedAt: now, startedBy: user._id, lastActivityAt: now }, $inc: { 'state.version': 1 } }, { returnDocument: 'after' });
-  if (!next) return LiveMeeting.findById(meeting._id);
+  if (!next) return LiveMeeting.findById(meeting._id); // بدأه مدير آخر في نفس اللحظة؛ الغرفة نفسها
+  return afterStart(user, next);
+}
+
+async function afterStart(user, next) {
   chats.set(String(next._id), []);
   await audit.record(user, { action: 'live.start', entity: { type: 'live_meeting', id: next._id, label: next.title }, summary: 'بدء اجتماع مباشر' });
   sendInvites(next, user, 'started').catch(() => {});
@@ -333,22 +351,37 @@ exports.startForSession = catchAsync(async (req, res) => {
   if (!session) throw new AppError('الجلسة غير موجودة', 404);
   const profile = await profileOf(req.user);
   if (!STAFF.includes(req.user.role) || (!profile.all && !profile.halaqas.includes(idStr(session.halaqa)))) throw new AppError('الجلسة غير موجودة', 404);
-  let meeting = await LiveMeeting.findOne({ session: session._id, status: { $in: ['scheduled', 'live'] } });
-  if (!meeting) {
-    const halaqa = await Halaqa.findById(session.halaqa).select('name').lean();
-    const _id = new mongoose.Types.ObjectId();
-    try {
-      meeting = await LiveMeeting.create({
-        _id, roomName: `waed-${_id}`, title: `${halaqa?.name || 'الحلقة'} — جلسة ${session.day || ''}`.trim(), type: 'halaqa',
-        halaqa: session.halaqa, session: session._id, scheduledStart: new Date(), durationMin: 90,
-        host: req.user._id, createdBy: req.user._id, settings: defaultSettings('halaqa'),
-      });
-    } catch (e) {
-      if (e.code !== 11000) throw e;
-      meeting = await LiveMeeting.findOne({ session: session._id, status: { $in: ['scheduled', 'live'] } });
-    }
+  const existing = await LiveMeeting.findOne({ session: session._id, status: { $in: ['scheduled', 'live'] } });
+  if (existing) {
+    const next = await startMeeting(req.user, existing);
+    return res.json({ success: true, data: view(next, relation(req.user, next, profile)) });
   }
-  const next = await startMeeting(req.user, meeting);
+  // لا اجتماع مجدول يتيم: الغرفة تُنشأ على خادم الوسائط أولًا، ثم يُكتب الاجتماع «جاريًا» مباشرة.
+  // فشل الوسائط = 503 بلا أي كتابة. فشل الكتابة بعد إنشاء الغرفة = حذف الغرفة (أفضل جهد).
+  const halaqa = await Halaqa.findById(session.halaqa).select('name').lean();
+  const _id = new mongoose.Types.ObjectId();
+  const roomName = `waed-${_id}`;
+  const settings = defaultSettings('halaqa');
+  await media.call('createRoom', roomName, { maxParticipants: settings.maxParticipants });
+  const now = new Date();
+  let created;
+  try {
+    created = await LiveMeeting.create({
+      _id, roomName, title: `${halaqa?.name || 'الحلقة'} — جلسة ${session.day || ''}`.trim(), type: 'halaqa',
+      halaqa: session.halaqa, session: session._id, scheduledStart: now, durationMin: 90,
+      host: req.user._id, createdBy: req.user._id, settings,
+      status: 'live', startedAt: now, startedBy: req.user._id, lastActivityAt: now, state: { version: 1 },
+    });
+  } catch (e) {
+    await media.tryCall('deleteRoom', roomName);
+    if (e.code !== 11000) throw e;
+    // سباق: مدير آخر فتح جلسة مباشرة لنفس الجلسة الآن ← نستخدمها
+    const other = await LiveMeeting.findOne({ session: session._id, status: { $in: ['scheduled', 'live'] } });
+    if (!other) throw e;
+    const next = await startMeeting(req.user, other);
+    return res.json({ success: true, data: view(next, relation(req.user, next, profile)) });
+  }
+  const next = await afterStart(req.user, created);
   res.json({ success: true, data: view(next, relation(req.user, next, profile)) });
 });
 
@@ -681,6 +714,7 @@ exports.markReviewed = catchAsync(async (req, res) => {
 // ===== webhook خادم الوسائط =====
 // POST /api/live/webhook (raw body + توقيع JWT يحتوي sha256 للجسم)
 exports.webhook = async (req, res) => {
+  if (!media.enabled()) return res.status(503).json({ success: false }); // خاملة: لا تخزين لأي حدث
   try {
     const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
     if (!raw || raw.length > 64 * 1024) return res.status(400).json({ success: false });

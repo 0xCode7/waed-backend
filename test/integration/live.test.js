@@ -33,6 +33,9 @@ const fake = {
   async sendData(...a) { this.rec('sendData', a); },
   async receiveWebhook(body, auth) { if (auth !== 'Bearer valid') throw new Error('invalid signature'); return JSON.parse(body); },
 };
+const LIVE_ENV = { LIVEKIT_URL: 'http://127.0.0.1:7880', LIVEKIT_API_KEY: 'test-key', LIVEKIT_API_SECRET: 'test-secret-test-secret-test-secret' };
+const disableLive = () => { for (const k of Object.keys(LIVE_ENV)) delete process.env[k]; };
+const enableLive = () => Object.assign(process.env, LIVE_ENV);
 const called = (name) => fake.calls.filter((x) => x.name === name);
 let evN = 0;
 const hook = (event, room, identity, extra = {}) => h.api('POST', '/live/webhook', {
@@ -43,6 +46,7 @@ const settle = async () => { await wait(60); await events.processPending(); };
 
 before(async () => {
   await h.start();
+  Object.assign(process.env, LIVE_ENV); // «مفعّل» = خادم وسائط مهيأ؛ النداءات نفسها للـdriver الوهمي
   media.setDriver(fake);
   const mk = async (k, phone, role) => { c[k] = await h.createUser({ name: `مستخدم ${k}`, phone, role }); c[`${k}T`] = (await h.login(phone)).token; };
   await mk('admin', '01000000901', 'admin');
@@ -85,15 +89,20 @@ test('L1: creation permissions, scope and recurrence', async () => {
   await wait(100);
   const invited = await Notification.find({ key: `live:${c.halaqaMeeting}:invite:` }).distinct('user');
   const set = new Set(invited.map(String));
-  assert.ok(set.has(String(c.stu._id)) && set.has(String(c.pA._id)) && set.has(String(c.supA._id)));
+  assert.ok(set.has(String(c.stu._id)) && set.has(String(c.supA._id)));
+  assert.ok(!set.has(String(c.pA._id)), 'parents are not companions by default in halaqa rooms');
   assert.ok(!set.has(String(c.stuB._id)) && !set.has(String(c.pB._id)));
+  // المضيف يفعّل حضور ولي الأمر لهذا الاجتماع فقط
+  const pat = await api('PATCH', `/live/meetings/${c.halaqaMeeting}`, c.tAT, { settings: { allowParents: true } });
+  assert.equal(pat.status, 200); assert.equal(pat.json.data.settings.allowParents, true);
+  assert.equal(pat.json.data.settings.speakingMode, 'restricted', 'other settings untouched');
   assert.ok(await AuditLog.exists({ action: 'live.create' }));
 });
 
 test('L2: visibility is scoped and does not reveal other rooms', async () => {
   const list = (t, tab = 'upcoming') => api('GET', `/live/meetings?tab=${tab}`, t);
   assert.equal((await list(c.stuT)).json.data.length, 3);
-  assert.equal((await list(c.pAT)).json.data.length, 3);
+  assert.equal((await list(c.pAT)).json.data.length, 1, 'only the meeting where the host allowed parents');
   assert.equal((await list(c.stuBT)).json.data.length, 0);
   assert.equal((await list(c.tBT)).json.data.length, 0);
   assert.equal((await list(c.supAT)).json.data.length, 3);
@@ -283,6 +292,7 @@ test('L9: attendance summary suggests, never overwrites; review applies through 
   // جلسة تعليمية + جلسة مباشرة مرتبطة
   const opened = await api('POST', '/sessions', c.tAT, { halaqa: String(c.hA._id) });
   const sessionId = opened.json.data._id;
+  c.sessionId = sessionId;
   await api('PUT', `/sessions/${sessionId}/students/${c.sA2._id}`, c.tAT, { attendance: 'excused' });
   const s = await api('POST', `/live/sessions/${sessionId}/start`, c.tAT);
   assert.equal(s.status, 200, JSON.stringify(s.json));
@@ -347,4 +357,121 @@ test('L10: reschedule, cancel, reminders, housekeeping, staff rooms and ops', as
   // التحليلات
   const an = await api('GET', '/analytics/overview', c.adminT);
   assert.equal(an.status, 200); assert.ok(an.json.data.live.held >= 1);
+});
+
+test('L11: startForSession leaves no orphan meeting when the media server fails or a race happens', async () => {
+  const sid = c.sessionId;
+  const active = () => LiveMeeting.countDocuments({ session: sid, status: { $in: ['scheduled', 'live'] } });
+  assert.equal(await active(), 0);
+  const before = await LiveMeeting.countDocuments();
+  fake.down = true;
+  const failed = await api('POST', `/live/sessions/${sid}/start`, c.tAT);
+  fake.down = false;
+  assert.equal(failed.status, 503);
+  assert.equal(await LiveMeeting.countDocuments(), before, 'no meeting written when the room cannot be created');
+  // سباق: مدير آخر يفتح جلسة مباشرة لنفس الجلسة أثناء إنشاء غرفتنا ← تُحذف غرفتنا ونستخدم اجتماعه
+  const original = fake.createRoom;
+  let ourRoom = null;
+  fake.createRoom = async (name, o) => {
+    ourRoom = name;
+    fake.createRoom = original;
+    const mongoose = require('mongoose');
+    const _id = new mongoose.Types.ObjectId();
+    await LiveMeeting.create({ _id, roomName: `waed-${_id}`, title: 'منافس', type: 'halaqa', halaqa: c.hA._id, session: sid, scheduledStart: new Date(), host: c.supA._id, createdBy: c.supA._id, status: 'live', startedAt: new Date() });
+    return original.call(fake, name, o);
+  };
+  fake.reset();
+  const raced = await api('POST', `/live/sessions/${sid}/start`, c.tAT);
+  assert.equal(raced.status, 200, JSON.stringify(raced.json));
+  assert.equal(raced.json.data.title, 'منافس');
+  assert.ok(called('deleteRoom').some((x) => x.args[0] === ourRoom), 'our orphan room is deleted');
+  assert.equal(await active(), 1);
+  await api('POST', `/live/meetings/${raced.json.data._id}/end`, c.supAT);
+  // النجاح: الاجتماع يُكتب «جاريًا» مباشرة (لا مرحلة مجدول)
+  const ok = await api('POST', `/live/sessions/${sid}/start`, c.tAT);
+  assert.equal(ok.status, 200); assert.equal(ok.json.data.status, 'live');
+  await api('POST', `/live/meetings/${ok.json.data._id}/end`, c.tAT);
+});
+
+test('L12: allowParents defaults: on for individual recitation only, and the host can change it', async () => {
+  const soon = new Date(Date.now() + 2 * 3600e3).toISOString();
+  const mk = (type, extra = {}) => api('POST', '/live/meetings', c.adminT, { title: `افتراضي ${type}`, type, scheduledStart: soon, ...extra });
+  const cases = {
+    recitation_individual: [{ invitedStudents: [String(c.sA._id)] }, true],
+    recitation_group: [{ invitedStudents: [String(c.sA._id), String(c.sA2._id)] }, false],
+    halaqa: [{ halaqa: String(c.hA._id) }, false],
+    temporary: [{ invitedStudents: [String(c.sA._id)] }, false],
+    staff: [{ audienceRoles: ['teacher'] }, false],
+  };
+  for (const [type, [extra, expected]] of Object.entries(cases)) {
+    const r = await mk(type, extra);
+    assert.equal(r.status, 201, `${type}: ${JSON.stringify(r.json)}`);
+    assert.equal(r.json.data.settings.allowParents, expected, type);
+    if (type === 'recitation_individual') {
+      const off = await api('PATCH', `/live/meetings/${r.json.data._id}`, c.adminT, { settings: { allowParents: false } });
+      assert.equal(off.json.data.settings.allowParents, false);
+      assert.equal((await api('GET', `/live/meetings/${r.json.data._id}`, c.pAT)).status, 404, 'parent hidden once disabled');
+    }
+    if (type === 'recitation_group') {
+      const on = await mk(type, { ...extra, settings: { allowParents: true } });
+      assert.equal(on.json.data.settings.allowParents, true, 'explicit choice wins on create');
+      assert.equal((await api('GET', `/live/meetings/${on.json.data._id}`, c.pAT)).status, 200);
+    }
+  }
+  // الإعداد الصريح لا يمسح افتراضيات النوع الأخرى
+  const t = await mk('temporary', { invitedStudents: [String(c.sA._id)], settings: { chat: false } });
+  assert.equal(t.json.data.settings.waitingRoom, true); assert.equal(t.json.data.settings.chat, false);
+});
+
+test('L13: dormant when the media server is not configured: 503 before any write, no notifications, idle jobs', async () => {
+  const soon = new Date(Date.now() + 10 * 60e3).toISOString();
+  // اجتماع مجدول قريب أُنشئ وهي مفعّلة، لاختبار أن التذكير لا يُرسل وهي خاملة
+  const pre = await api('POST', '/live/meetings', c.tAT, { title: 'قبل الإيقاف', type: 'halaqa', halaqa: String(c.hA._id), scheduledStart: soon });
+  assert.equal(pre.status, 201);
+  const preId = pre.json.data._id;
+  await wait(150);
+  disableLive();
+  try {
+    const counts = async () => ({
+      meetings: await LiveMeeting.countDocuments(), parts: await LiveParticipation.countDocuments(),
+      events: await LiveEvent.countDocuments(), notes: await Notification.countDocuments({ type: 'live' }),
+      audits: await AuditLog.countDocuments({ action: /^live\./ }),
+    });
+    const before = await counts();
+    const doc = await LiveMeeting.findById(preId).lean();
+    fake.reset();
+    const tries = [
+      ['POST', '/live/meetings', c.tAT, { title: 'جديد', type: 'halaqa', halaqa: String(c.hA._id), scheduledStart: soon }],
+      ['PATCH', `/live/meetings/${preId}`, c.tAT, { scheduledStart: new Date(Date.now() + 3600e3).toISOString() }],
+      ['POST', `/live/meetings/${preId}/start`, c.tAT],
+      ['POST', `/live/sessions/${c.sessionId}/start`, c.tAT],
+      ['POST', `/live/meetings/${preId}/join`, c.stuT],
+      ['GET', '/live/meetings', c.stuT],
+      ['GET', `/live/meetings/${preId}`, c.tAT],
+      ['POST', `/live/meetings/${preId}/moderate`, c.tAT, { action: 'lock' }],
+    ];
+    for (const [m, p, t, b] of tries) {
+      const r = await api(m, p, t, b);
+      assert.equal(r.status, 503, `${m} ${p}`);
+      assert.equal(r.json.code, 'LIVE_DISABLED', `${m} ${p}`);
+      assert.match(r.json.message, /غير مفعّلة/);
+    }
+    // webhook مرفوض بلا تخزين
+    assert.equal((await hook('participant_joined', `waed-${preId}`, String(c.stu._id))).status, 503);
+    assert.deepEqual((await api('GET', '/live/status', c.stuT)).json.data, { enabled: false });
+    assert.deepEqual(await liveJobs.reminders(), { skipped: 'disabled' });
+    assert.deepEqual(await liveJobs.housekeeping(), { skipped: 'disabled' });
+    const { JOBS } = require('../../utils/scheduler');
+    for (const name of ['live-events', 'live-reminders']) assert.equal(await JOBS.find((j) => j.name === name).run(), null, `${name} idle`);
+    await wait(150);
+    assert.deepEqual(await counts(), before, 'no writes and no notifications while dormant');
+    assert.deepEqual(await LiveMeeting.findById(preId).lean(), doc, 'existing meeting untouched');
+    assert.equal(fake.calls.length, 0, 'media server never called');
+    // التنظيف متاح وهي خاملة، بلا إشعار
+    assert.equal((await api('POST', `/live/meetings/${preId}/cancel`, c.tAT)).status, 200);
+    await wait(150);
+    assert.equal(await Notification.countDocuments({ type: 'live', key: new RegExp(`^live:${preId}:cancel`) }), 0);
+  } finally { enableLive(); }
+  assert.deepEqual((await api('GET', '/live/status', c.stuT)).json.data, { enabled: true });
+  assert.equal((await api('GET', '/live/meetings', c.stuT)).status, 200, 'enabled again: works as before');
 });

@@ -89,12 +89,12 @@ const JOBS = [
   {
     name: "live-events",
     everyMs: 60 * 1000,
-    run: async () => runLocked("live-events", () => liveJobs.housekeeping(), { ttlMs: 5 * 60 * 1000 }),
+    run: async () => (liveJobs.enabled() ? runLocked("live-events", () => liveJobs.housekeeping(), { ttlMs: 5 * 60 * 1000 }) : null),
   },
   {
     name: "live-reminders",
     everyMs: 2 * 60 * 1000,
-    run: async () => runLocked("live-reminders", () => liveJobs.reminders(), { ttlMs: 5 * 60 * 1000 }),
+    run: async () => (liveJobs.enabled() ? runLocked("live-reminders", () => liveJobs.reminders(), { ttlMs: 5 * 60 * 1000 }) : null),
   },
 ];
 
