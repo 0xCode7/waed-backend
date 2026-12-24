@@ -90,9 +90,11 @@ test('L1: creation permissions, scope and recurrence', async () => {
   const invited = await Notification.find({ key: `live:${c.halaqaMeeting}:invite:` }).distinct('user');
   const set = new Set(invited.map(String));
   assert.ok(set.has(String(c.stu._id)) && set.has(String(c.supA._id)));
-  assert.ok(!set.has(String(c.pA._id)), 'parents are not companions by default in halaqa rooms');
+  assert.ok(set.has(String(c.pA._id)), 'parents accompany their children by default in halaqa rooms');
   assert.ok(!set.has(String(c.stuB._id)) && !set.has(String(c.pB._id)));
-  // المضيف يفعّل حضور ولي الأمر لهذا الاجتماع فقط
+  // المضيف يقدر يقفل حضور ولي الأمر لهذا الاجتماع ثم يعيده
+  assert.equal((await api('PATCH', `/live/meetings/${c.halaqaMeeting}`, c.tAT, { settings: { allowParents: false } })).json.data.settings.allowParents, false);
+  assert.equal((await api('GET', `/live/meetings/${c.halaqaMeeting}`, c.pAT)).status, 404);
   const pat = await api('PATCH', `/live/meetings/${c.halaqaMeeting}`, c.tAT, { settings: { allowParents: true } });
   assert.equal(pat.status, 200); assert.equal(pat.json.data.settings.allowParents, true);
   assert.equal(pat.json.data.settings.speakingMode, 'restricted', 'other settings untouched');
@@ -102,7 +104,8 @@ test('L1: creation permissions, scope and recurrence', async () => {
 test('L2: visibility is scoped and does not reveal other rooms', async () => {
   const list = (t, tab = 'upcoming') => api('GET', `/live/meetings?tab=${tab}`, t);
   assert.equal((await list(c.stuT)).json.data.length, 3);
-  assert.equal((await list(c.pAT)).json.data.length, 1, 'only the meeting where the host allowed parents');
+  assert.equal((await list(c.pAT)).json.data.length, 3, 'halaqa rooms are open to parents by default');
+  assert.equal((await list(c.pBT)).json.data.length, 0);
   assert.equal((await list(c.stuBT)).json.data.length, 0);
   assert.equal((await list(c.tBT)).json.data.length, 0);
   assert.equal((await list(c.supAT)).json.data.length, 3);
@@ -298,6 +301,8 @@ test('L9: attendance summary suggests, never overwrites; review applies through 
   assert.equal(s.status, 200, JSON.stringify(s.json));
   const id = s.json.data._id;
   assert.equal((await api('POST', `/live/sessions/${sessionId}/start`, c.tAT)).json.data._id, id, 'one live meeting per session');
+  assert.equal((await api('GET', `/live/meetings/${id}`, c.pAT)).json.data?.me.canJoin, true, 'parent of a halaqa student can join a session broadcast');
+  assert.equal((await api('GET', `/live/meetings/${id}`, c.pBT)).status, 404, 'other halaqa parents cannot see it');
   assert.equal((await api('POST', `/live/sessions/${sessionId}/start`, c.tBT)).status, 404);
   await api('POST', `/live/meetings/${id}/join`, c.stuT);
   await LiveMeeting.updateOne({ _id: id }, { $set: { startedAt: new Date(Date.now() - 20 * 60e3) } });
@@ -393,13 +398,13 @@ test('L11: startForSession leaves no orphan meeting when the media server fails 
   await api('POST', `/live/meetings/${ok.json.data._id}/end`, c.tAT);
 });
 
-test('L12: allowParents defaults: on for individual recitation only, and the host can change it', async () => {
+test('L12: allowParents defaults: on for halaqa and individual recitation, and the host can change it', async () => {
   const soon = new Date(Date.now() + 2 * 3600e3).toISOString();
   const mk = (type, extra = {}) => api('POST', '/live/meetings', c.adminT, { title: `افتراضي ${type}`, type, scheduledStart: soon, ...extra });
   const cases = {
     recitation_individual: [{ invitedStudents: [String(c.sA._id)] }, true],
     recitation_group: [{ invitedStudents: [String(c.sA._id), String(c.sA2._id)] }, false],
-    halaqa: [{ halaqa: String(c.hA._id) }, false],
+    halaqa: [{ halaqa: String(c.hA._id) }, true],
     temporary: [{ invitedStudents: [String(c.sA._id)] }, false],
     staff: [{ audienceRoles: ['teacher'] }, false],
   };

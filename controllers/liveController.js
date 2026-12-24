@@ -239,7 +239,7 @@ async function parseInput(req, body, { partial = false, existing = null } = {}) 
 }
 
 const defaultSettings = (type) => ({
-  waitingRoom: type === 'temporary', allowParents: type === 'recitation_individual', studentVideo: false, studentScreenShare: false,
+  waitingRoom: type === 'temporary', allowParents: ['halaqa', 'recitation_individual'].includes(type), studentVideo: false, studentScreenShare: false,
   chat: true, speakingMode: type === 'halaqa' || type === 'recitation_group' ? 'restricted' : 'open', maxParticipants: 60,
 });
 
