@@ -88,7 +88,9 @@ test('A1: supervisor review, correction request, teacher response, history and n
   const done = await api('POST', `/reports/${c.session}/resolve-correction`, c.tAT, { response: 'أضفت المراجعة' });
   assert.equal(done.status, 200); assert.equal(done.json.data.correctionStatus, 'resolved');
   assert.equal(done.json.data.reviewNotes.at(-1).kind, 'correction_response');
-  assert.equal(await Notification.countDocuments({ user: c.supA._id, type: 'report_review' }), 1);
+  // إشعار «تقرير مستني مراجعتك» عند الإنهاء له مفتاح مستقل (room_report_review) ولا يُحسب ضمن رد التصحيح
+  assert.equal(await Notification.countDocuments({ user: c.supA._id, type: 'report_review', key: /^report:corrected:/ }), 1);
+  assert.equal(await Notification.countDocuments({ user: c.supA._id, type: 'report_review', key: /^room_report_review:/ }), 1);
   const detail = await api('GET', `/sessions/${c.session}`, c.supAT);
   assert.equal(detail.json.data.review.correctionStatus, 'resolved'); assert.equal(detail.json.data.review.notes.length, 2);
 });
