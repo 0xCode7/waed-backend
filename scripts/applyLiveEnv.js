@@ -1,20 +1,20 @@
 // يُشغَّل أثناء النشر: ينقل إعدادات WAED Live من GitHub Secrets إلى config/.env على الخادم.
 // - يلمس أسطر الميزة فقط، ولا يطبع أي قيمة. نسخة احتياطية قبل أي تعديل.
 // - القيم غير مكتملة أو المفاتيح مرفوضة = لا تعديل، ويكمل النشر بشكل طبيعي.
-// - لا يكتب LIVE_AUDIENCE أبدًا: الفتح للجميع قرار يدوي منفصل.
+// - LIVE_AUDIENCE من ملف النشر: all = لكل المستخدمين، trial = لحسابات LIVE_TRIAL_USERS الموجودة على الخادم فقط.
 const fs = require('fs');
 const path = require('path');
 
-const KEYS = ['LIVEKIT_URL', 'LIVEKIT_PUBLIC_URL', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'LIVE_TRIAL_USERS'];
+const KEYS = ['LIVEKIT_URL', 'LIVEKIT_PUBLIC_URL', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'LIVE_AUDIENCE'];
 
 // يرجع القيم الجاهزة أو null لو ناقصة/غير صحيحة
 function valuesFrom(env) {
   const get = (k) => String(env[k] || '').trim();
   const host = get('LIVEKIT_URL').replace(/^(wss?|https?):\/\//, '').replace(/\/+$/, '');
-  const users = get('LIVE_TRIAL_USERS').split(',').map((s) => s.trim()).filter(Boolean).join(',');
+  const audience = get('LIVE_AUDIENCE');
   const key = get('LIVEKIT_API_KEY'); const secret = get('LIVEKIT_API_SECRET');
-  if (!/^[a-z0-9.-]+$/i.test(host) || ![key, secret].every((v) => /^[\w+/=-]+$/.test(v)) || !/^[\w+,]+$/.test(users)) return null;
-  return { LIVEKIT_URL: `https://${host}`, LIVEKIT_PUBLIC_URL: `wss://${host}`, LIVEKIT_API_KEY: key, LIVEKIT_API_SECRET: secret, LIVE_TRIAL_USERS: users };
+  if (!/^[a-z0-9.-]+$/i.test(host) || ![key, secret].every((v) => /^[\w+/=-]+$/.test(v)) || !['all', 'trial'].includes(audience)) return null;
+  return { LIVEKIT_URL: `https://${host}`, LIVEKIT_PUBLIC_URL: `wss://${host}`, LIVEKIT_API_KEY: key, LIVEKIT_API_SECRET: secret, LIVE_AUDIENCE: audience };
 }
 
 function merge(text, values) {
@@ -32,7 +32,7 @@ async function verify(v) {
 }
 
 async function apply({ env = process.env, file = path.join(__dirname, '../config/.env'), check = verify } = {}) {
-  if (!KEYS.some((k) => env[k])) return 'skipped';
+  if (!['LIVEKIT_URL', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET'].some((k) => env[k])) return 'skipped';
   const values = valuesFrom(env);
   if (!values) return 'incomplete';
   const before = fs.readFileSync(file, 'utf8');

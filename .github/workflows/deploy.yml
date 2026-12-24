@@ -56,9 +56,10 @@ jobs:
           LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
           LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
           LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
-          LIVE_TRIAL_USERS: ${{ secrets.LIVE_TRIAL_USERS }}
+          # all = لكل المستخدمين. trial = إخفاء عن غير حسابات التجربة
+          LIVE_AUDIENCE: all
         with:
-          envs: LIVEKIT_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,LIVE_TRIAL_USERS
+          envs: LIVEKIT_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,LIVE_AUDIENCE
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
@@ -83,7 +84,7 @@ jobs:
             [ "$available_kb" -ge 800000 ] || { echo "Insufficient VPS space for persistent Mushaf cache: ${available_kb}KB" >&2; exit 1; }
             node scripts/applyLiveEnv.js
             # config/.env هو المصدر الوحيد لهذه القيم (وإلا تتجاهل العملية أي تعديل لاحق عليه)
-            unset LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET LIVE_TRIAL_USERS
+            unset LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET LIVE_AUDIENCE
             pm2 restart waed-api --update-env
             pm2 save
             # تحقق أن الـAPI رجع يرد بعد إعادة التشغيل (يتصل بقاعدة البيانات قبل الاستماع فيحتاج ثواني).
