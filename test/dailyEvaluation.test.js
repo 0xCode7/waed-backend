@@ -80,6 +80,19 @@ test("absent students have no daily evaluation", () => {
   assert.equal(d.computeDaily({ attendance: "excused" }), null);
 });
 
+test("completion rule: required only when the new screens ask for it, unless forced by env", () => {
+  const saved = process.env.DAILY_EVALUATION_REQUIRED;
+  delete process.env.DAILY_EVALUATION_REQUIRED;
+  assert.equal(d.completionRequired(true), true);
+  assert.equal(d.completionRequired(undefined), false);
+  assert.equal(d.completionRequired("true"), false);
+  process.env.DAILY_EVALUATION_REQUIRED = "true";
+  assert.equal(d.completionRequired(undefined), true);
+  process.env.DAILY_EVALUATION_REQUIRED = "false";
+  assert.equal(d.completionRequired(true), false);
+  if (saved === undefined) delete process.env.DAILY_EVALUATION_REQUIRED; else process.env.DAILY_EVALUATION_REQUIRED = saved;
+});
+
 test("teacher ratings are validated", () => {
   assert.deepEqual(d.parseEvaluation({ behavior: "4", attention: 0, bag: 5 }), { behavior: 4, attention: 0, bag: 5 });
   assert.throws(() => d.parseEvaluation({ behavior: 6 }), /0 إلى 5/);

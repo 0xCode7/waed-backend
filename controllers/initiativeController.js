@@ -441,9 +441,10 @@ exports.submitEntry = catchAsync(async (req, res) => {
   if (state.day !== attempt.day) throw new AppError("انتهت صلاحية المحاولة. ابدأ محاولة جديدة", 400, "ATTEMPT_EXPIRED");
   assertConsent(initiative, await consentOf(initiative, student), body.method);
 
-  // مبادرة الفجر: مكان الصلاة مطلوب لأنه أساس درجة الفجر في تقييم اليوم
+  // مبادرة الفجر: مكان الصلاة أساس درجة الفجر في تقييم اليوم. اختياري حتى تعمل الواجهات القديمة
+  // (المشاركة بدون مكان تُقبل وتُحسب 0 في تقييم اليوم)، لكن لو أُرسل يجب أن يكون صحيحًا
   let prayerPlace = null;
-  if (initiative.preset === "fajr") {
+  if (initiative.preset === "fajr" && body.prayerPlace !== undefined && body.prayerPlace !== null && body.prayerPlace !== "") {
     if (!FAJR_PLACES.includes(body.prayerPlace)) throw new AppError("اختر أين صليت الفجر", 400);
     prayerPlace = body.prayerPlace;
   }

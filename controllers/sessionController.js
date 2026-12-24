@@ -619,8 +619,8 @@ exports.assignBulkHomework = catchAsync(async (req, res) => {
 });
 
 // إنهاء الجلسة يتطلب تقييم اليوم كاملًا لكل طالب حاضر (الفجر يأتي من المبادرة ولا يمنع الإنهاء)
-async function assertEvaluationsComplete(session, halaqa) {
-  if (!daily.completionRequired()) return;
+async function assertEvaluationsComplete(session, halaqa, requestedByClient) {
+  if (!daily.completionRequired(requestedByClient)) return;
   const records = await FollowUp.find({ report: session._id, attendance: { $in: ATTENDED } }).lean();
   if (!records.length) return;
   const dailyBy = await dailyFor(session, halaqa, records);
@@ -649,7 +649,7 @@ exports.updateSession = catchAsync(async (req, res) => {
   if (req.body.status !== undefined) {
     if (!["open", "completed"].includes(req.body.status)) throw new AppError("حالة الجلسة غير صحيحة", 400);
     if (req.body.status === "completed" && session.status !== "completed") {
-      await assertEvaluationsComplete(session, halaqa);
+      await assertEvaluationsComplete(session, halaqa, req.body.dailyEvaluation);
       justCompleted = true;
       session.status = "completed";
       session.completedAt = new Date();

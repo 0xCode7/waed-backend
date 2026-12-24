@@ -9,8 +9,6 @@ const { Initiative, InitiativeEntry } = require("../../models/initiativeModel");
 const { today } = require("../../utils/dates");
 const h = require("../support/testServer");
 
-process.env.DAILY_EVALUATION_REQUIRED = "true";
-
 before(h.start);
 after(h.stop);
 
@@ -104,10 +102,15 @@ describe("daily evaluation out of 50", () => {
   });
 
   test("the session cannot be completed while a present student is not fully evaluated", async () => {
-    const blocked = await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "completed" });
+    const blocked = await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "completed", dailyEvaluation: true });
     assert.equal(blocked.status, 400);
     assert.equal(blocked.json.code, "EVALUATION_INCOMPLETE");
     assert.match(blocked.json.message, /أكمل تقييم 1 طالب/);
+
+    // الواجهات القديمة (بدون خانات التقييم) لا ترسل dailyEvaluation فلا تُمنع أثناء الانتقال
+    const legacy = await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "completed" });
+    assert.equal(legacy.status, 200, JSON.stringify(legacy.json));
+    assert.equal((await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "open" })).status, 200);
 
     const fill = await api("PUT", `/sessions/${ctx.session}/students/${ctx.b._id}`, ctx.T1, {
       attendance: "present",
@@ -117,7 +120,7 @@ describe("daily evaluation out of 50", () => {
       evaluation: { behavior: 3, attention: 3, listening: 3, bag: 0 },
     });
     assert.equal(fill.status, 200, JSON.stringify(fill.json));
-    const done = await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "completed" });
+    const done = await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "completed", dailyEvaluation: true });
     assert.equal(done.status, 200, JSON.stringify(done.json));
   });
 

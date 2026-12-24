@@ -153,8 +153,14 @@ function missingForCompletion(daily) {
   return missing;
 }
 
-// الإلزام مفعّل افتراضيًا؛ يُعطَّل فقط صراحةً (بيئة الاختبارات القديمة)
-const completionRequired = () => process.env.DAILY_EVALUATION_REQUIRED !== "false";
+// الإلزام: الواجهة الجديدة ترسل dailyEvaluation: true مع إنهاء الجلسة فيُطلب التقييم كاملًا.
+// الواجهات القديمة (قبل خانات التقييم) لا ترسله فلا تُمنع من الإنهاء أثناء الانتقال.
+// DAILY_EVALUATION_REQUIRED=true يفرضه دائمًا، و=false يعطله دائمًا.
+function completionRequired(requestedByClient) {
+  if (process.env.DAILY_EVALUATION_REQUIRED === "true") return true;
+  if (process.env.DAILY_EVALUATION_REQUIRED === "false") return false;
+  return requestedByClient === true;
+}
 
 module.exports = {
   MAX_TOTAL, GRADE_POINTS, FAJR_PLACES, FAJR_PLACE_LABELS, FAJR_POINTS, ITEMS,

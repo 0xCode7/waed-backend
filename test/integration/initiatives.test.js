@@ -97,11 +97,9 @@ describe("initiatives — رجال الفجر", () => {
     const wrongNonce = await upload(ctx.id, { ...attempt, nonce: "x".repeat(32) }, ctx.S1, jpeg());
     assert.equal(wrongNonce.status, 403);
     const body = { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "photo", prayerPlace: "mosque_jamaah" };
-    // مكان الصلاة مطلوب في مبادرة الفجر (أساس درجة الفجر في تقييم اليوم)
-    for (const prayerPlace of [undefined, "street"]) {
-      const bad = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.S1, { ...body, prayerPlace });
-      assert.equal(bad.status, 400, JSON.stringify(bad.json));
-    }
+    // مكان الصلاة لو أُرسل يجب أن يكون من القائمة (وغيابه مقبول للواجهات القديمة)
+    const bad = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.S1, { ...body, prayerPlace: "street" });
+    assert.equal(bad.status, 400, JSON.stringify(bad.json));
     const first = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.S1, body);
     assert.equal(first.status, 201, JSON.stringify(first.json));
     assert.equal(first.json.data.status, "approved");
