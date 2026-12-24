@@ -14,7 +14,11 @@ const userId = (req) => req.user._id;
 
 // catalog=2: القراء المفحوصون بتوقيت الآيات (utils/reciters). بدونها تبقى القائمة السابقة للنسخ القديمة المثبتة من الواجهة.
 exports.audioCatalog = async (req, res) => {
-  if (req.query.catalog === '2') return res.set('Cache-Control', 'public, max-age=3600').json({ success: true, data: reciters.catalog });
+  // catalog=3: كل الروايات. catalog=2: حفص فقط، لنسخ الواجهة التي لا تعرف ترقيم الروايات الأخرى
+  if (['2', '3'].includes(req.query.catalog)) {
+    const data = req.query.catalog === '3' ? reciters.catalog : reciters.catalog.filter((x) => x.riwayah === 'hafs');
+    return res.set('Cache-Control', 'public, max-age=3600').json({ success: true, data });
+  }
   const response = await fetch('https://api.alquran.cloud/v1/edition/format/audio');
   if (!response.ok) throw new AppError('تعذر تحميل قائمة القراء', 502);
   const body = await response.json();

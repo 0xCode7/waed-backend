@@ -71,6 +71,17 @@ test('listening creation: no cross-halaqa targets, no fabricated completion, val
   c.cleanup = [forged.json.data[0]._id, whole.json.data[0]._id];
 });
 
+test('listening range follows the riwayah of the chosen reciter', async () => {
+  const make = (extra) => api('POST', '/education-v2/listening', c.tAT, listen({ students: [String(c.sA._id)], surah: 99, fromAyah: 1, ...extra }));
+  // الزلزلة: 9 آيات عند ورش و8 عند حفص؛ البقرة: 285 عند ورش
+  const warsh = await make({ reciter: 'ar.mp3quran.warsh.120', toAyah: 9 });
+  assert.equal(warsh.status, 201);
+  await ListeningAssignment.deleteOne({ _id: warsh.json.data[0]._id });
+  assert.equal((await make({ reciter: 'ar.mp3quran.123', toAyah: 9 })).status, 400);
+  assert.equal((await make({ reciter: 'ar.mp3quran.warsh.120', surah: 2, toAyah: 286 })).status, 400);
+  assert.equal((await make({ reciter: 'ar.mp3quran.douri.269', surah: 67, toAyah: 5 })).status, 400, 'surah not offered by this reciter');
+});
+
 // يحاكي مرور الوقت بين نقاط التأكيد (الحد الأدنى من الخادم) دون انتظار حقيقي
 const ago = (id, field) => ListeningAssignment.updateOne({ _id: id }, { $set: { [field]: new Date(Date.now() - 60000) } });
 async function hear(path, token, id, round, ayahs) {
