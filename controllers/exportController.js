@@ -18,7 +18,7 @@ const { surahName } = require("../utils/quran");
 const MISTAKE_KIND_LABELS = { hifz: "حفظ", tajweed: "تجويد" };
 const { studentRecords, studentInScope } = require("./educationController");
 
-const HOMEWORK_TYPE_LABELS = { memorization: "حفظ", review: "مراجعة", other: "واجب" };
+const HOMEWORK_TYPE_LABELS = { memorization: "حفظ جديد", review: "مراجعة صغرى", far_review: "مراجعة كبرى", other: "واجب" };
 const HOMEWORK_STATUS_LABELS = { pending: "لم يُتابع بعد", done: "أنجزه", partial: "أنجز جزءًا", not_done: "لم ينجزه" };
 
 function periodOf(query) {

@@ -14,6 +14,8 @@ router.route("/template-settings").get(awards.getTemplateSettings).put(awards.up
 router.get("/halaqas", awards.listHalaqas);
 router.get("/students", awards.searchStudents);
 router.post("/nominations", awards.nominations);
+router.post("/monthly", awards.generateMonthly);
+router.get("/month-overview", awards.monthOverview);
 router.route("/").get(awards.listAwards).post(awards.createAward);
 router.patch("/:id", awards.updateAward);
 router.post("/:id/approve", awards.approveAward);

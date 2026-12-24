@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const clock = require("../utils/clock");
+const { FAJR_PLACES } = require("../utils/dailyEvaluation");
 
 const { ObjectId } = mongoose.Schema.Types;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -42,6 +43,13 @@ const initiativeSchema = new mongoose.Schema({
     },
   },
   mediaRetentionDays: { type: Number, min: 1, max: 90, default: 14 },
+  // مبادرة الفجر: «نداء الفجر» تلقائي بعد الأذان بدقائق في غرف الحلقات + إشعار لولي الأمر
+  call: {
+    enabled: { type: Boolean, default: true },
+    offsetMinutes: { type: Number, min: 0, max: 120, default: 10 },
+    lat: { type: Number, min: -60, max: 60, default: 30.0444 },
+    lng: { type: Number, min: -180, max: 180, default: 31.2357 },
+  },
   leaderboard: { enabled: { type: Boolean, default: false }, mode: { type: String, enum: ['individual','halaqa'], default: 'individual' }, shortNames: { type: Boolean, default: true } },
   status: { type: String, enum: ["draft", "active", "ended"], default: "draft" },
   createdBy: { type: ObjectId, ref: "User" },
@@ -78,6 +86,8 @@ const entrySchema = new mongoose.Schema({
   halaqa: { type: ObjectId, ref: "Halaqa", default: null },
   day: { type: String, required: true, match: DAY },
   method: { type: String, enum: METHODS, required: true },
+  // مبادرة الفجر: أين صلّى الطالب (أساس درجة الفجر في تقييم اليوم)
+  prayerPlace: { type: String, enum: [...FAJR_PLACES, null], default: null },
   media: { type: ObjectId, ref: "InitiativeMedia", default: null },
   attempt: { type: ObjectId, ref: "InitiativeAttempt", required: true },
   submittedBy: { type: ObjectId, ref: "User", required: true },

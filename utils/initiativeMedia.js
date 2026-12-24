@@ -44,7 +44,25 @@ async function scanMedia(media, buffer) {
     await purgeOne(media, "infected");
     await InitiativeEntry.updateMany({ media: media._id }, { $addToSet: { flags: "infected" }, status: "flagged" });
   }
+  if (outcome.status === "clean") await approveAfterCleanScan(media);
   return outcome.status;
+}
+
+// مشاركة عُلّمت فقط لأن الفحص لم يكتمل وقت الإرسال: بعد نجاح الفحص تُعتمد تلقائيًا (لو المبادرة تعتمد تلقائيًا)
+async function approveAfterCleanScan(media) {
+  const entries = await InitiativeEntry.find({ media: media._id, status: "flagged" });
+  for (const entry of entries) {
+    if (entry.flags.some((flag) => flag !== "scan_not_clean")) continue;
+    const initiative = await Initiative.findById(entry.initiative).select("autoApprove preset").lean();
+    if (!initiative?.autoApprove) continue;
+    const at = new Date();
+    entry.flags = [];
+    entry.status = "approved";
+    entry.history.push({ at, byName: "النظام", from: "flagged", to: "approved", reason: "اكتمل فحص الأمان" });
+    await entry.save();
+    require("./automationEngine").emit("initiative.entry_approved", { entry: entry._id, initiative: entry.initiative, student: entry.student });
+    if (initiative.preset === "fajr") await require("./fajrCall").refresh({ initiativeId: entry.initiative, halaqaId: entry.halaqa, day: entry.day });
+  }
 }
 
 async function rescanPending() {

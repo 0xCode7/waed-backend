@@ -13,6 +13,8 @@ const PARENT_FOLLOW_UP_FIELDS = [
   "mistakeLog",
   "overallGrade",
   "parentNote",
+  // ما اختار المعلم مشاركته مع ولي الأمر من تقييم اليوم (ملاحظة السلوك / التقييم الكامل)
+  "sharedWithParent",
   // حقول قديمة
   "newMemorization",
   "revision",

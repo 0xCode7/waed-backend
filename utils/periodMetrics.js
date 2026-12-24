@@ -7,6 +7,7 @@ const { sessionsInPeriod } = require('../controllers/educationController');
 const { portionAyahs } = require('./quran');
 const { addDays, daysBetween, dateFromDay } = require('./dates');
 const scoring = require('./reportScoring');
+const monthStats = require('./monthStats');
 
 const round1 = (n) => Math.round(n * 10) / 10;
 const avg = (list) => (list.length ? round1(list.reduce((a, b) => a + b, 0) / list.length) : null);
@@ -24,6 +25,13 @@ async function metricsFor(students, from, to) {
     ListeningAssignment.find({ student: { $in: ids }, $or: [{ createdAt: { $gte: dateFromDay(from), $lte: dateFromDay(addDays(to, 1)) } }, { completedAt: { $gte: dateFromDay(from), $lte: dateFromDay(addDays(to, 1)) } }] }).select('student createdAt completedAt cancelledAt').lean(),
     scoring.loadScoring(),
   ]);
+  // تقييم اليوم (50 درجة): المتوسط والمستوى، مرات «فارس اليوم»، الفجر، والتأخير — زي التقرير الشهري في المركز
+  const evaluation = new Map();
+  for (const group of (await monthStats.statsFor(halaqas, from, to)).values()) {
+    for (const [id, summary] of group.students) {
+      if (!evaluation.has(id)) evaluation.set(id, { daily: summary.daily, knights: summary.knights, fajr: summary.fajr, late: summary.late });
+    }
+  }
   const by = (list, key = 'student') => list.reduce((m, x) => { const k = String(x[key]); if (!m.has(k)) m.set(k, []); m.get(k).push(x); return m; }, new Map());
   const recordsBy = by(records); const homeworkBy = by(homework); const listenBy = by(listening);
   const result = new Map();
@@ -52,6 +60,7 @@ async function metricsFor(students, from, to) {
       homework: hw.length ? { checked: hw.length, done: hw.filter((h) => h.status === 'done').length, partial: hw.filter((h) => h.status === 'partial').length, notDone: hw.filter((h) => h.status === 'not_done').length } : null,
       listening: ls.length ? { assigned: ls.filter((x) => inRange(x.createdAt) && !x.cancelledAt).length, completed: ls.filter((x) => inRange(x.completedAt)).length } : null,
       // ملاحظات المعلم الموجهة لولي الأمر فقط (الملاحظات الداخلية لا تدخل التقرير)
+      evaluation: evaluation.get(String(s._id)) || null,
       comments: rs.filter((r) => r.parentNote).slice(-5).map((r) => ({ day: sessionMap.get(String(r.report))?.day, text: r.parentNote })),
     });
   }

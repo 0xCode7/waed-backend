@@ -20,7 +20,7 @@ const DEFAULT_CRITERIA = Object.freeze({
   weights: Object.freeze({ attendance: 30, memorization: 25, review: 15, grades: 20, homework: 10 }),
   minSessions: 3,
 });
-const GRADE_SCORE = { excellent: 4, very_good: 3, good: 2, repeat: 1 };
+const GRADE_SCORE = { excellent: 4, very_good: 3, good: 2, weak: 1.5, repeat: 1 };
 const ATTENDED = ["present", "late"];
 
 const round1 = (value) => Math.round(value * 10) / 10;
