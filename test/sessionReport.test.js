@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 process.env.CENTER_TIMEZONE = "Africa/Cairo";
 const d = require("../utils/dailyEvaluation");
 const { shareSnapshot } = require("../utils/sessionReport");
-const { eligible } = require("../utils/firstAttendeesPost");
+const { eligible, clockLabel } = require("../utils/firstAttendeesPost");
 
 const DAY = "2026-12-26";
 const at = (time) => d.dateAtLocalTime(DAY, time);
@@ -51,4 +51,11 @@ test("first attendees: arrived before or up to 5 minutes after start, sorted by 
 test("first attendees: arrivals from another day are ignored", () => {
   const records = [{ student: "a", attendance: "present", arrivedAt: d.dateAtLocalTime("2026-12-25", "15:55") }];
   assert.deepEqual(eligible(records, { day: DAY, startTime: "16:00" }), []);
+});
+
+test("first attendees: arrival time label in center time (12-hour, Arabic AM/PM)", () => {
+  // القاهرة UTC+2 في ديسمبر
+  assert.equal(clockLabel(new Date("2026-12-23T12:41:00Z")), "2:41 م");
+  assert.equal(clockLabel(new Date("2026-12-23T07:05:00Z")), "9:05 ص");
+  assert.equal(clockLabel(new Date("2026-12-23T10:00:00Z")), "12:00 م");
 });

@@ -128,7 +128,8 @@ const serialize = (award) => ({
   title: award.title,
   halaqa: award.halaqa?._id ? { id: award.halaqa._id, name: award.halaqa.name } : null,
   period: award.period,
-  student: award.student?._id ? { id: award.student._id, fullName: award.student.fullName } : null,
+  // gender/photoVersion لتصميم الكارت (فارس/نجمة) وجلب الصورة؛ مكان الصورة نفسه لا يُرسل أبدًا
+  student: award.student?._id ? { id: award.student._id, fullName: award.student.fullName, gender: award.student.gender || null, photoVersion: award.student.photoVersion || null } : null,
   method: award.method,
   scoreSnapshot: award.scoreSnapshot,
   reason: award.reason || null,
@@ -150,12 +151,12 @@ const serializeMine = (award) => ({
   title: award.title,
   halaqa: award.halaqa?.name || null,
   period: award.period,
-  student: { id: award.student._id, fullName: award.student.fullName },
+  student: { id: award.student._id, fullName: award.student.fullName, gender: award.student.gender || null, photoVersion: award.student.photoVersion || null },
   template: { id: award.template?.id, palette: award.template?.palette, texts: award.template?.texts || {} },
   publishedAt: award.publishedAt,
 });
 
-const POPULATE = [{ path: "student", select: "fullName parent userAccount active" }, { path: "halaqa", select: "name" }];
+const POPULATE = [{ path: "student", select: "fullName gender photoVersion parent userAccount active" }, { path: "halaqa", select: "name" }];
 
 async function loadAward(id) {
   const award = await Award.findById(assertObjectId(id, "التكريم غير موجود")).populate(POPULATE);
