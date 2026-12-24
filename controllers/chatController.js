@@ -473,13 +473,15 @@ exports.syncProgramRoomsSafe = async (programId) => {
 
 // ===== رسائل النظام في غرفة الحلقة (تقرير الجلسة / أول الحاضرين) =====
 // key يمنع التكرار: نفس المفتاح يحدّث البطاقة الموجودة بدل إرسال رسالة جديدة.
-// فشل الإرسال لا يُفشل العملية الأصلية.
-exports.postToHalaqaRoom = async ({ halaqaId, sender, kind, text, payload, key }) => {
+// فشل الإرسال لا يُفشل العملية الأصلية. onlyIfExists: تحديث بطاقة موجودة فقط (بدون إرسال جديد).
+// البحث عن البطاقة بالغرفة والمفتاح (وليس المرسل) حتى لو عدّلها مستخدم غير من أرسلها.
+exports.postToHalaqaRoom = async ({ halaqaId, sender, kind, text, payload, key, onlyIfExists = false }) => {
   try {
     const synced = await access.syncHalaqaRoom(halaqaId);
     const conversation = synced?.conversation || await Conversation.findOne({ type: "halaqa", halaqa: halaqaId });
     if (!conversation || conversation.status !== "active") return null;
-    const existing = await Message.findOne({ sender: sender._id, clientKey: key });
+    const existing = await Message.findOne({ conversation: conversation._id, clientKey: key });
+    if (!existing && onlyIfExists) return null;
     if (existing) {
       await Message.updateOne({ _id: existing._id }, { text, payload });
       const full = await Message.findById(existing._id).populate(MESSAGE_POPULATE).lean();

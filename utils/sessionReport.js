@@ -1,16 +1,32 @@
 // تقرير الجلسة لغرفة الحلقة + ما يشاركه المعلم مع ولي الأمر.
 // تقرير الغرفة يراه كل أولياء أمور الحلقة، فيُبنى من حقول مسموحة فقط:
 // لكل طالب حاضر: الجديد والقريبة والبعيدة بتقييمها. «أبطال الفجر» (صلّوا في المسجد جماعة فقط).
+// «المطلوب للحلقة القادمة» لكل طالب حاضر (الجديد/الصغرى/الكبرى) زي شيت «المطلوب حفظه».
 // عدد الحضور فقط (بدون أسماء الغائبين). لا مجموع الـ50، ولا ملاحظات، ولا درجات السلوك.
 const FollowUp = require("../models/studentFollowUpModel");
 const Student = require("../models/studentModel");
 const User = require("../models/userModel");
+const Homework = require("../models/homeworkModel");
 const { Initiative, InitiativeEntry } = require("../models/initiativeModel");
 const { ATTENDED, sessionDay } = require("./education");
 
 const portionView = (portion) => (portion?.surah
   ? { surah: portion.surah, fromAyah: portion.fromAyah, toAyah: portion.toAyah, grade: portion.grade || null }
   : null);
+
+// المطلوب القادم لكل طالب من واجبات الجلسة: { memorization, review, farReview, other }
+const NEXT_KEYS = { memorization: "memorization", review: "review", far_review: "farReview", other: "other" };
+function nextByStudent(homework) {
+  const out = new Map();
+  for (const item of homework) {
+    const key = NEXT_KEYS[item.type];
+    if (!key) continue;
+    if (!out.has(String(item.student))) out.set(String(item.student), {});
+    const portion = item.portion?.surah ? { surah: item.portion.surah, fromAyah: item.portion.fromAyah, toAyah: item.portion.toAyah } : null;
+    out.get(String(item.student))[key] = { portion, description: item.description || null };
+  }
+  return out;
+}
 
 async function fajrHeroIds(studentIds, day) {
   if (!studentIds.length) return new Set();
@@ -31,6 +47,8 @@ async function buildGroupReport(session, halaqa) {
   const students = await Student.find({ _id: { $in: attended.map((r) => r.student) } }).select("fullName").lean();
   const nameOf = new Map(students.map((s) => [String(s._id), s.fullName]));
   const heroes = await fajrHeroIds(attended.map((r) => r.student), day);
+  const next = nextByStudent(await Homework.find({ session: session._id, student: { $in: attended.map((r) => r.student) } })
+    .select("student type portion description").lean());
   const teacher = session.teacher ? await User.findById(session.teacher).select("name").lean() : null;
   const rows = attended
     .filter((record) => nameOf.has(String(record.student)))
@@ -40,6 +58,7 @@ async function buildGroupReport(session, halaqa) {
       memorization: portionView(record.memorization),
       review: portionView(record.review),
       farReview: portionView(record.farReview),
+      next: next.get(String(record.student)) || null,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, "ar"));
   return {
@@ -87,4 +106,5 @@ async function syncParentShares(session, halaqa, dailyBy, records) {
   return changed;
 }
 
-module.exports = { buildGroupReport, reportText, shareSnapshot, syncParentShares, fajrHeroIds };
+module.exports = {
+  nextByStudent, buildGroupReport, reportText, shareSnapshot, syncParentShares, fajrHeroIds };

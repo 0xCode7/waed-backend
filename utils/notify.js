@@ -53,7 +53,7 @@ async function notify(entries, { throwOnError = false } = {}) {
 }
 
 const ATTENDANCE_TEXT = { present: "حضر الجلسة", late: "حضر متأخرًا", excused: "غياب بعذر", absent: "غاب عن الجلسة" };
-const HOMEWORK_TYPE_TEXT = { memorization: "حفظ", review: "مراجعة", other: "واجب" };
+const HOMEWORK_TYPE_TEXT = { memorization: "حفظ جديد", review: "مراجعة صغرى", far_review: "مراجعة كبرى", other: "واجب" };
 
 function followUpText(record) {
   const parts = [ATTENDANCE_TEXT[record.attendance]];

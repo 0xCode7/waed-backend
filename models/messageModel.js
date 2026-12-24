@@ -7,7 +7,7 @@ const messageSchema = new mongoose.Schema({
   senderName: { type: String, trim: true },
   senderRole: { type: String, trim: true },
   // session_report / first_attendees: بطاقات يرسلها النظام لغرفة الحلقة (payload مبني بحقول مسموحة فقط)
-  kind: { type: String, enum: ["text", "attachment", "session_report", "first_attendees"], default: "text" },
+  kind: { type: String, enum: ["text", "attachment", "session_report", "first_attendees", "fajr_call"], default: "text" },
   payload: { type: mongoose.Schema.Types.Mixed, default: undefined },
   text: { type: String, trim: true, maxlength: 4000 },
   attachment: { type: mongoose.Schema.Types.ObjectId, ref: "Attachment", default: null },
@@ -19,6 +19,7 @@ const messageSchema = new mongoose.Schema({
 }, { timestamps: { createdAt: true, updatedAt: false } });
 
 messageSchema.index({ conversation: 1, createdAt: -1, _id: -1 });
+messageSchema.index({ conversation: 1, clientKey: 1 }, { partialFilterExpression: { clientKey: { $type: "string" } } });
 messageSchema.index({ sender: 1, clientKey: 1 }, { unique: true, partialFilterExpression: { clientKey: { $type: "string" } } });
 
 module.exports = mongoose.model("Message", messageSchema);

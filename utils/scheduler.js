@@ -10,6 +10,7 @@ const { today, addDays, weekdayOf } = require("./dates");
 const automation = require("./automationEngine");
 const liveJobs = require("./liveJobs");
 const firstAttendees = require("./firstAttendeesPost");
+const fajrCall = require("./fajrCall");
 
 const MAX_DAILY_ATTEMPTS = 3;
 
@@ -92,6 +93,12 @@ const JOBS = [
     name: "first-attendees",
     everyMs: 60 * 1000,
     run: async () => runLocked("first-attendees", () => firstAttendees.run({ post: require("../controllers/chatController").postToHalaqaRoom }), { ttlMs: 5 * 60 * 1000 }),
+  },
+  {
+    // «نداء الفجر»: بطاقة لغرف الحلقات المشاركة + إشعار لأولياء الأمور بعد الأذان بدقائق
+    name: "fajr-call",
+    everyMs: 60 * 1000,
+    run: async () => runLocked("fajr-call", () => fajrCall.run({ post: require("../controllers/chatController").postToHalaqaRoom }), { ttlMs: 5 * 60 * 1000 }),
   },
   {
     name: "live-events",

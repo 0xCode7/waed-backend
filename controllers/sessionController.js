@@ -176,13 +176,23 @@ async function shareWithParents(session, halaqa, records) {
 }
 
 // تقرير الجلسة لغرفة الحلقة (مرة واحدة لكل جلسة؛ إعادة الإنهاء تحدّث نفس البطاقة)
-async function postSessionReport(session, halaqa, user) {
+async function postSessionReport(session, halaqa, user, { onlyIfExists = false } = {}) {
   const report = await sessionReport.buildGroupReport(session, halaqa);
   if (!report.students.length) return;
   await postToHalaqaRoom({
     halaqaId: halaqa._id, sender: user, kind: "session_report",
-    text: sessionReport.reportText(report), payload: report, key: `session-report-${session._id}`,
+    text: sessionReport.reportText(report), payload: report, key: `session-report-${session._id}`, onlyIfExists,
   });
+}
+
+// تعديل جلسة مكتملة (تقييم أو مطلوب): بطاقة الغرفة تتحدث (لا تُرسل بطاقة جديدة)
+async function refreshSessionReport(session, halaqa, user) {
+  if (session.status !== "completed") return;
+  try {
+    await postSessionReport(session, halaqa, user, { onlyIfExists: true });
+  } catch (error) {
+    console.error("[session] report refresh failed:", error.message);
+  }
 }
 
 const isLiveToday = (session) => (session.status || "completed") === "open" && sessionDay(session) === today();
@@ -345,7 +355,9 @@ exports.getSession = catchAsync(async (req, res) => {
     const assigned = mine.filter((item) => String(item.session) === String(session._id));
     const pendingMemorization = toCheck.find((item) => item.type === "memorization" && item.portion?.surah);
     const pendingReview = toCheck.find((item) => item.type === "review" && item.portion?.surah);
+    const pendingFar = toCheck.find((item) => item.type === "far_review" && item.portion?.surah);
     const last = lastBy.get(key);
+    const todayMem = recordBy.get(key)?.memorization;
     return {
       student,
       record: recordBy.get(key) || null,
@@ -354,6 +366,9 @@ exports.getSession = catchAsync(async (req, res) => {
       suggestions: {
         memorization: pendingMemorization?.portion || continuationOf(last) || null,
         review: pendingReview?.portion || null,
+        farReview: pendingFar?.portion || null,
+        // اقتراح «المطلوب الجديد» للحلقة القادمة: يكمل من حيث وقف النهارده بنفس المقدار
+        nextMemorization: continuationOf(todayMem?.surah ? todayMem : (pendingMemorization?.portion || last)) || null,
       },
       lastMemorization: last || null,
     };
@@ -630,6 +645,7 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
     } catch (error) {
       console.error("[session] parent share failed:", error.message);
     }
+    await refreshSessionReport(session, halaqa, req.user);
   }
 
   const homework = await Homework.find({ student: student._id, $or: [{ session: session._id }, { checkedSession: session._id }] }).lean();
@@ -665,6 +681,7 @@ exports.assignBulkHomework = catchAsync(async (req, res) => {
       upsert: true,
     },
   })));
+  await refreshSessionReport(session, halaqa, req.user);
   res.json({ success: true, message: `تم إسناد الواجب لـ ${studentIds.length} طالب`, data: { count: studentIds.length } });
 });
 

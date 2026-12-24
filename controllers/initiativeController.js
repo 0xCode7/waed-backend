@@ -20,6 +20,7 @@ const { scanMedia } = require("../utils/initiativeMedia");
 const { FAJR_PLACES } = require("../utils/dailyEvaluation");
 const clock = require("../utils/clock");
 const L = require("../utils/initiatives");
+const fajrCall = require("../utils/fajrCall");
 
 const MANAGE = "student_affairs";
 const ATTEMPT_MINUTES = 10;
@@ -59,10 +60,11 @@ const FAJR_PRESET = {
   points: { perDay: 1, streakBonus: { every: 7, bonus: 2 } },
   mediaRetentionDays: 14,
   leaderboard: { shortNames: true },
+  call: { enabled: true, offsetMinutes: 10 },
 };
 
 const SETTING_FIELDS = ["name", "description", "startDay", "endDay", "halaqas", "includeStudents", "timezone", "window", "methods",
-  "allowParentProxy", "requireConsent", "autoApprove", "points", "mediaRetentionDays", "leaderboard", "status"];
+  "allowParentProxy", "requireConsent", "autoApprove", "points", "mediaRetentionDays", "leaderboard", "call", "status"];
 
 function validTimeZone(tz) {
   try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; }
@@ -135,6 +137,27 @@ async function parseSettings(body, existing = {}) {
   if (body.leaderboard !== undefined) {
     if (typeof body.leaderboard?.shortNames !== "boolean") throw new AppError("إعداد الترتيب غير صحيح", 400);
     out.leaderboard = { shortNames: body.leaderboard.shortNames };
+  }
+  if (body.call !== undefined) {
+    const call = body.call;
+    if (!call || typeof call !== "object") throw new AppError("إعدادات نداء الفجر غير صحيحة", 400);
+    const next = { ...(existing.call?.toObject?.() || existing.call || {}) };
+    if (call.enabled !== undefined) {
+      if (typeof call.enabled !== "boolean") throw new AppError("إعدادات نداء الفجر غير صحيحة", 400);
+      next.enabled = call.enabled;
+    }
+    if (call.offsetMinutes !== undefined) {
+      const n = Number(call.offsetMinutes);
+      if (!Number.isInteger(n) || n < 0 || n > 120) throw new AppError("موعد نداء الفجر من 0 إلى 120 دقيقة بعد الأذان", 400);
+      next.offsetMinutes = n;
+    }
+    for (const [key, limit] of [["lat", 60], ["lng", 180]]) {
+      if (call[key] === undefined) continue;
+      const n = Number(call[key]);
+      if (!Number.isFinite(n) || Math.abs(n) > limit) throw new AppError("إحداثيات مكان المركز غير صحيحة", 400);
+      next[key] = Math.round(n * 10000) / 10000;
+    }
+    out.call = next;
   }
   if (body.status !== undefined) {
     if (!["draft", "active", "ended"].includes(body.status)) throw new AppError("حالة المبادرة غير صحيحة", 400);
@@ -223,6 +246,17 @@ function assertOpen(initiative) {
 }
 
 // ===== العرض =====
+// إعدادات نداء الفجر + موعد نشر اليوم (للعرض في الإعدادات)
+function callView(initiative) {
+  const call = initiative.call || {};
+  const day = L.localParts(clock.now(), initiative.timezone).day;
+  const at = fajrCall.postTimeFor(initiative, day);
+  return {
+    enabled: call.enabled !== false, offsetMinutes: call.offsetMinutes ?? 10, lat: call.lat ?? null, lng: call.lng ?? null,
+    todayAt: at ? at.toISOString() : null,
+  };
+}
+
 const publicView = (initiative, manager) => {
   const base = {
     id: initiative._id, name: initiative.name, description: initiative.description, preset: initiative.preset,
@@ -235,6 +269,7 @@ const publicView = (initiative, manager) => {
   return {
     ...base, halaqas: initiative.halaqas, includeStudents: initiative.includeStudents, autoApprove: initiative.autoApprove,
     createdAt: initiative.createdAt,
+    ...(initiative.preset === "fajr" ? { call: callView(initiative) } : {}),
   };
 };
 
@@ -486,7 +521,10 @@ exports.submitEntry = catchAsync(async (req, res) => {
     if (error.code === 11000) throw new AppError("تم تسجيل مشاركة اليوم بالفعل", 409, "ALREADY_SUBMITTED");
     throw error;
   }
-  if (status === "approved") require("../utils/automationEngine").emit("initiative.entry_approved", { entry: entry._id, initiative: initiative._id, student: student._id });
+  if (status === "approved") {
+    require("../utils/automationEngine").emit("initiative.entry_approved", { entry: entry._id, initiative: initiative._id, student: student._id });
+    if (initiative.preset === "fajr") await fajrCall.refresh({ initiativeId: initiative._id, halaqaId: entry.halaqa, day: entry.day });
+  }
   if (status === "flagged") {
     const list = await reviewers();
     await notify(list.map((u) => ({
@@ -646,6 +684,7 @@ exports.reviewEntry = catchAsync(async (req, res) => {
   entry.history.push({ at: clock.now(), by: req.user._id, byName: req.user.name, from, to: status, reason: reason || undefined });
   await entry.save();
   if (status === "approved" && from !== "approved") require("../utils/automationEngine").emit("initiative.entry_approved", { entry: entry._id, initiative: initiative._id, student: entry.student });
+  if (initiative.preset === "fajr" && from !== status) await fajrCall.refresh({ initiativeId: initiative._id, halaqaId: entry.halaqa, day: entry.day });
   const student = await Student.findById(entry.student).select("fullName parent userAccount").lean();
   await audit.record(req.user, {
     action: `initiative.entry_${status}`, entity: { type: "initiative_entry", id: entry._id, label: `${student?.fullName || ""} — ${entry.day}` },
