@@ -65,6 +65,7 @@ const meetingSchema = new Schema({
   endReason: { type: String, enum: ['host', 'empty', 'expired', 'stale', 'media'] },
   lastActivityAt: Date,
   reminderSentAt: Date,
+  lateAlertFor: Date, // الموعد الذي أُرسل عنه تنبيه «لم يبدأ» (إعادة الجدولة تسمح بتنبيه جديد)
   attendanceReviewedAt: Date,
   attendanceReviewedBy: { type: O, ref: 'User' },
 }, { timestamps: true });

@@ -94,7 +94,7 @@ test('the reminder for a prepared meeting reaches the teacher and the parents, o
   assert.deepEqual(users, [String(c.t._id), String(c.p._id)].sort());
   await api('POST', `/live/meetings/${m._id}/start`, c.tT); await new Promise((r) => setTimeout(r, 150));
   const started = (await Notification.find({ key: new RegExp(`^live:${m._id}:started`) }).lean()).map((n) => String(n.user));
-  assert.deepEqual(started, [String(c.p._id)]);
+  assert.deepEqual(started.sort(), [String(c.p._id), String(c.admin._id)].sort()); // ولي الأمر مدعو، والإدارة للمتابعة
 });
 
 test('going live from the session page adopts the prepared meeting', async () => {

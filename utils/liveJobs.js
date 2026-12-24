@@ -1,6 +1,6 @@
 // مهام WAED Live الدورية (من المجدول):
 // - housekeeping: أحداث الوسائط المتبقية، المصالحة، إنهاء الغرف الخاملة/المنتهية، وإغلاق المؤقتة التي فات موعدها.
-// - reminders: تذكير قبل البدء بربع ساعة (مرة واحدة لكل موعد، بتحديث ذري).
+// - reminders: تذكير قبل البدء بربع ساعة، وتنبيه المتابعين لو مر الموعد ولم يبدأ (مرة واحدة لكل موعد، بتحديث ذري).
 const { LiveMeeting } = require('../models/liveMeetingModel');
 const media = require('./liveMedia');
 const events = require('./liveEvents');
@@ -13,7 +13,9 @@ async function endMeeting(m, reason, at = new Date()) {
   if (!next) return false;
   await media.tryCall('sendData', next.roomName, { t: 'ended', v: next.state.version }, { topic: 'waed-state' });
   await media.tryCall('deleteRoom', next.roomName);
-  require('../controllers/liveController').forgetChat(next._id);
+  const live = require('../controllers/liveController');
+  live.forgetChat(next._id);
+  live.notifyObservers(next, 'ended').catch(() => {});
   return true;
 }
 
@@ -53,7 +55,17 @@ async function reminders() {
     await require('../controllers/liveController').sendInvites(claimed, null, 'reminder');
     sent += 1;
   }
-  return { sent };
+  // لم يبدأ بعد عشر دقائق من موعده ← تنبيه واحد للإدارة ومشرف الحلقة والمضيف
+  let late = 0;
+  const missed = await LiveMeeting.find({ status: 'scheduled', scheduledStart: { $gte: new Date(now.getTime() - 60 * 60 * 1000), $lte: new Date(now.getTime() - 10 * 60 * 1000) } }).limit(50);
+  for (const m of missed) {
+    if (m.lateAlertFor?.getTime() === m.scheduledStart.getTime()) continue;
+    const claimed = await LiveMeeting.findOneAndUpdate({ _id: m._id, status: 'scheduled', scheduledStart: m.scheduledStart, lateAlertFor: { $ne: m.scheduledStart } }, { $set: { lateAlertFor: m.scheduledStart } }, { returnDocument: 'after' });
+    if (!claimed) continue;
+    await require('../controllers/liveController').notifyObservers(claimed, 'late');
+    late += 1;
+  }
+  return { sent, late };
 }
 
 module.exports = { housekeeping, reminders, endMeeting, enabled: () => media.enabled() };

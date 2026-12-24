@@ -145,4 +145,15 @@ async function recipientsOf(meeting) {
   return [...ids];
 }
 
-module.exports = { recipientsOf, FAMILY_TYPES, STAFF, profileOf, relation, visibleFilter, assertCanCreate, idStr, has };
+// متابعة الاجتماعات: الإدارة كلها، ومشرف الحلقة المرتبطة (إن وجد)
+async function observersOf(meeting) {
+  const User = require('../models/userModel');
+  const ids = new Set((await User.find({ role: 'admin', active: true }).select('_id').lean()).map(idStr));
+  if (meeting.halaqa) {
+    const h = await Halaqa.findById(meeting.halaqa).select('supervisor').lean();
+    if (h?.supervisor) ids.add(idStr(h.supervisor));
+  }
+  return [...ids];
+}
+
+module.exports = { recipientsOf, observersOf, FAMILY_TYPES, STAFF, profileOf, relation, visibleFilter, assertCanCreate, idStr, has };
