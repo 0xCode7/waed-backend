@@ -48,9 +48,11 @@ function parseIncident(body, { partial = false } = {}) {
   return out;
 }
 
-const incidentView = (item) => ({
+const incidentView = (item, user) => ({
   id: item._id, kind: item.kind, day: item.day, description: item.description, action: item.action || null,
   source: item.source, createdByName: item.createdByName || null, createdAt: item.createdAt,
+  // الحذف: الإدارة أو من أضاف السجل، وسجلات تقييم الجلسة تُدار من الجلسة نفسها
+  canDelete: item.source !== "daily_evaluation" && (user.role === "admin" || String(item.createdBy) === String(user._id)),
 });
 
 // GET /api/students/:id/card
@@ -74,7 +76,7 @@ exports.getCard = catchAsync(async (req, res) => {
         photoVersion: student.photoVersion || null, joinedAt: student.createdAt,
       },
       attendance: { present: counts.present || 0, late: counts.late || 0, absent: counts.absent || 0, excused: counts.excused || 0 },
-      incidents: incidents.map(incidentView),
+      incidents: incidents.map((item) => incidentView(item, req.user)),
       canUploadPhoto: req.user.role === "admin",
     },
   });
@@ -88,7 +90,7 @@ exports.addIncident = catchAsync(async (req, res) => {
     ...data, student: student._id, halaqa: student.halaqa || null, source: "manual",
     createdBy: req.user._id, createdByName: req.user.name,
   });
-  res.status(201).json({ success: true, data: incidentView(incident) });
+  res.status(201).json({ success: true, data: incidentView(incident, req.user) });
 });
 
 async function ownIncident(req) {
@@ -110,7 +112,7 @@ exports.updateIncident = catchAsync(async (req, res) => {
   Object.assign(incident, data);
   if (data.action === undefined && "action" in (req.body || {})) incident.action = undefined;
   await incident.save();
-  res.json({ success: true, data: incidentView(incident) });
+  res.json({ success: true, data: incidentView(incident, req.user) });
 });
 
 // DELETE /api/students/:id/incidents/:incidentId
