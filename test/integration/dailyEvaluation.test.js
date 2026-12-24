@@ -1,0 +1,130 @@
+// تقييم اليوم من 50 في الجلسة: وقت الوصول التلقائي والمعدّل، بنود المعلم، الفجر من المبادرة، وإلزام الإكمال قبل إنهاء الجلسة
+const { test, before, after, describe } = require("node:test");
+const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
+const Halaqa = require("../../models/halaqaModel");
+const Student = require("../../models/studentModel");
+const FollowUp = require("../../models/studentFollowUpModel");
+const { Initiative, InitiativeEntry } = require("../../models/initiativeModel");
+const { today } = require("../../utils/dates");
+const h = require("../support/testServer");
+
+process.env.DAILY_EVALUATION_REQUIRED = "true";
+
+before(h.start);
+after(h.stop);
+
+const TODAY = today();
+const ctx = {};
+const api = (method, path, token, body) => h.api(method, path, { token, body });
+const portion = (surah, grade) => ({ surah, fromAyah: 1, toAyah: 5, grade });
+
+before(async () => {
+  await h.start();
+  const t1 = await h.createUser({ name: "معلم التقييم", phone: "01100000201", role: "teacher" });
+  const p1 = await h.createUser({ name: "ولي أمر التقييم", phone: "01200000201", role: "parent" });
+  const halaqa = await Halaqa.create({ name: "حلقة التقييم", teacher: t1._id, days: [0, 1, 2, 3, 4, 5, 6], startTime: "16:00" });
+  const a = await Student.create({ fullName: "طالب أ", age: 9, gender: "male", parent: p1._id, halaqa: halaqa._id });
+  const b = await Student.create({ fullName: "طالب ب", age: 9, gender: "male", parent: p1._id, halaqa: halaqa._id });
+  const c = await Student.create({ fullName: "طالب ج", age: 9, gender: "male", parent: p1._id, halaqa: halaqa._id });
+  Object.assign(ctx, { t1, p1, halaqa, a, b, c });
+  ctx.T1 = (await h.login("01100000201")).token;
+  ctx.P1 = (await h.login("01200000201")).token;
+  const opened = await api("POST", "/sessions", ctx.T1, { halaqa: String(halaqa._id) });
+  assert.ok([200, 201].includes(opened.status), JSON.stringify(opened.json));
+  ctx.session = opened.json.data._id;
+
+  // مشاركة فجر معتمدة اليوم للطالب أ (صلاها في المسجد) — تُدرج مباشرة لأن مسار المبادرة مختبر في initiatives.test.js
+  const initiative = new mongoose.Types.ObjectId();
+  await Initiative.collection.insertOne({ _id: initiative, preset: "fajr", title: "رجال الفجر", status: "active" });
+  await InitiativeEntry.collection.insertOne({
+    initiative, student: a._id, halaqa: halaqa._id, day: TODAY, method: "declaration", prayerPlace: "mosque_jamaah",
+    status: "approved", attempt: new mongoose.Types.ObjectId(),
+  });
+});
+
+const row = (res, student) => res.json.data.students.find((item) => String(item.student._id) === String(student._id));
+
+describe("daily evaluation out of 50", () => {
+  test("marking present in today's session records the arrival time automatically", async () => {
+    const res = await api("PUT", `/sessions/${ctx.session}/attendance`, ctx.T1, {
+      records: [
+        { student: String(ctx.a._id), attendance: "present" },
+        { student: String(ctx.b._id), attendance: "present" },
+        { student: String(ctx.c._id), attendance: "absent" },
+      ],
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const a = await FollowUp.findOne({ report: ctx.session, student: ctx.a._id }).lean();
+    const c = await FollowUp.findOne({ report: ctx.session, student: ctx.c._id }).lean();
+    assert.ok(a.arrivedAt instanceof Date);
+    assert.equal(c.arrivedAt, undefined);
+  });
+
+  test("teacher fills the evaluation and edits the arrival time; the total is computed", async () => {
+    const res = await api("PUT", `/sessions/${ctx.session}/students/${ctx.a._id}`, ctx.T1, {
+      attendance: "present",
+      memorization: portion(78, "excellent"),
+      review: portion(79, "very_good"),
+      farReview: portion(80, "weak"),
+      arrivalTime: "16:10",
+      evaluation: { behavior: 5, behaviorNote: "هادئ", attention: 4, listening: 3, bag: 5 },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const daily = res.json.data.daily;
+    assert.equal(daily.arrivalTime, "16:10");
+    assert.equal(daily.minutesLate, 10);
+    // 5+4+2 حفظ + 10 فجر (المسجد) + 3 تبكير (تأخير 10 دقائق) + 5+4+3+5
+    assert.equal(daily.total, 41);
+    assert.equal(daily.max, 50);
+    assert.equal(daily.complete, true);
+    const saved = await FollowUp.findOne({ report: ctx.session, student: ctx.a._id }).lean();
+    assert.ok(saved.arrivalEdited?.at, "manual arrival edit is recorded");
+  });
+
+  test("partial evaluation updates merge, invalid values are rejected", async () => {
+    const path = `/sessions/${ctx.session}/students/${ctx.a._id}`;
+    const ok = await api("PUT", path, ctx.T1, { attendance: "present", evaluation: { attention: 5 } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.data.record.evaluation.behavior, 5);
+    assert.equal(ok.json.data.record.evaluation.attention, 5);
+    assert.equal((await api("PUT", path, ctx.T1, { attendance: "present", evaluation: { bag: 3 } })).status, 400);
+    assert.equal((await api("PUT", path, ctx.T1, { attendance: "present", evaluation: { listening: 6 } })).status, 400);
+    assert.equal((await api("PUT", path, ctx.T1, { attendance: "present", arrivalTime: "4pm" })).status, 400);
+  });
+
+  test("the session page shows each student's daily evaluation", async () => {
+    const res = await api("GET", `/sessions/${ctx.session}`, ctx.T1);
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.session.startTime, "16:00");
+    assert.equal(row(res, ctx.a).daily.total, 42);
+    assert.equal(row(res, ctx.b).daily.complete, false);
+    assert.equal(row(res, ctx.b).daily.items.find((i) => i.key === "fajr").points, 0);
+    assert.equal(row(res, ctx.c).daily, null);
+  });
+
+  test("the session cannot be completed while a present student is not fully evaluated", async () => {
+    const blocked = await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "completed" });
+    assert.equal(blocked.status, 400);
+    assert.equal(blocked.json.code, "EVALUATION_INCOMPLETE");
+    assert.match(blocked.json.message, /أكمل تقييم 1 طالب/);
+
+    const fill = await api("PUT", `/sessions/${ctx.session}/students/${ctx.b._id}`, ctx.T1, {
+      attendance: "present",
+      memorization: portion(81, "good"),
+      review: portion(82, "repeat"),
+      farReview: portion(83, "good"),
+      evaluation: { behavior: 3, attention: 3, listening: 3, bag: 0 },
+    });
+    assert.equal(fill.status, 200, JSON.stringify(fill.json));
+    const done = await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "completed" });
+    assert.equal(done.status, 200, JSON.stringify(done.json));
+  });
+
+  test("parents never receive the evaluation fields or the behavior note", async () => {
+    const res = await api("GET", "/parent/dashboard", ctx.P1);
+    const text = JSON.stringify(res.json);
+    assert.equal(text.includes("هادئ"), false);
+    assert.equal(/"evaluation"|"arrivalEdited"|"behaviorNote"/.test(text), false);
+  });
+});

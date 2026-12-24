@@ -7,10 +7,10 @@ const { dayOf } = require("./dates");
 const ATTENDANCE = ["present", "late", "absent", "excused"];
 const ATTENDED = ["present", "late"];
 const { GRADES } = require("../models/portionSchema");
-const GRADE_LABELS = { excellent: "ممتاز", very_good: "جيد جدًا", good: "جيد", repeat: "يحتاج إعادة" };
+const GRADE_LABELS = { excellent: "ممتاز", very_good: "جيد جدًا", good: "جيد", weak: "ضعيف", repeat: "يحتاج إعادة" };
 const ATTENDANCE_LABELS = { present: "حاضر", late: "متأخر", absent: "غائب", excused: "غائب بعذر" };
 // للتقارير فقط: ترتيب عددي للتقييم (4 = ممتاز)
-const GRADE_SCORE = { excellent: 4, very_good: 3, good: 2, repeat: 1 };
+const GRADE_SCORE = { excellent: 4, very_good: 3, good: 2, weak: 1.5, repeat: 1 };
 
 const isInt = (value) => Number.isInteger(value);
 

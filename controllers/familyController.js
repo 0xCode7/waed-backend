@@ -15,7 +15,7 @@ const { today, addDays, parsePeriod, weekdayOf } = require("../utils/dates");
 const { effectiveDays } = require("../utils/schedule");
 const { studentRecords } = require("./educationController");
 
-const GRADE_LABELS = { excellent: "ممتاز", very_good: "جيد جدًا", good: "جيد", repeat: "يحتاج إعادة" };
+const GRADE_LABELS = { excellent: "ممتاز", very_good: "جيد جدًا", good: "جيد", weak: "ضعيف", repeat: "يحتاج إعادة" };
 const HALAQA_POPULATE = { path: "halaqa", select: "name teacher schedule days startTime location", populate: { path: "teacher", select: "name" } };
 
 // ===== الملكية =====
@@ -115,7 +115,7 @@ async function reportFor(student, period, role) {
     ]),
   ]);
   const summary = summarizeRecords(items);
-  const grades = { excellent: 0, very_good: 0, good: 0, repeat: 0 };
+  const grades = { excellent: 0, very_good: 0, good: 0, weak: 0, repeat: 0 };
   items.forEach((item) => [item.memorization?.grade, item.review?.grade, item.overallGrade].forEach((grade) => {
     if (grades[grade] !== undefined) grades[grade] += 1;
   }));

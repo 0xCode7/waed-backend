@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const clock = require("../utils/clock");
+const { FAJR_PLACES } = require("../utils/dailyEvaluation");
 
 const { ObjectId } = mongoose.Schema.Types;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -78,6 +79,8 @@ const entrySchema = new mongoose.Schema({
   halaqa: { type: ObjectId, ref: "Halaqa", default: null },
   day: { type: String, required: true, match: DAY },
   method: { type: String, enum: METHODS, required: true },
+  // مبادرة الفجر: أين صلّى الطالب (أساس درجة الفجر في تقييم اليوم)
+  prayerPlace: { type: String, enum: [...FAJR_PLACES, null], default: null },
   media: { type: ObjectId, ref: "InitiativeMedia", default: null },
   attempt: { type: ObjectId, ref: "InitiativeAttempt", required: true },
   submittedBy: { type: ObjectId, ref: "User", required: true },

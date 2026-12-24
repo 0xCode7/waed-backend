@@ -2,7 +2,7 @@
 // تدعم الحقول المنظمة (Phase 01: memorization/review) والحقول النصية القديمة معًا.
 const { formatPortion, portionAyahs } = require("./quran");
 
-const GRADE_LABELS = { excellent: "ممتاز", very_good: "جيد جدًا", good: "جيد", repeat: "يحتاج إعادة" };
+const GRADE_LABELS = { excellent: "ممتاز", very_good: "جيد جدًا", good: "جيد", weak: "ضعيف", repeat: "يحتاج إعادة" };
 const memorizationText = (item) => formatPortion(item.memorization) || item.newMemorization || null;
 const reviewText = (item) => formatPortion(item.review) || item.revision || null;
 const ratingText = (item) => GRADE_LABELS[item.memorization?.grade] || GRADE_LABELS[item.review?.grade] || item.recitationRating || null;

@@ -10,8 +10,13 @@ const studentFollowUpSchema = new mongoose.Schema({
     enum: ["present", "absent", "excused", "late"],
     required: true,
   },
-  // لحظة وصول الطالب الموثّقة: يضبطها الخادم فقط عند تسجيل الوصول الفردي أثناء جلسة اليوم المفتوحة، ولا تُعدّل بعدها.
+  // لحظة وصول الطالب: يضبطها الخادم عند تسجيل الحضور في جلسة اليوم المفتوحة، ويمكن للمعلم تعديلها (أساس درجة التبكير).
   arrivedAt: { type: Date },
+  // آخر تعديل يدوي لوقت الوصول (للمراجعة)
+  arrivalEdited: {
+    type: { _id: false, at: Date, by: { type: mongoose.Schema.Types.ObjectId, ref: "User" }, from: Date },
+    default: undefined,
+  },
   // مصدر قرار الحضور (Phase 08): manual يدوي، live_review اعتمده المعلم بعد مراجعة حضور الجلسة المباشرة. الحضور لا يُكتب تلقائيًا أبدًا.
   attendanceSource: { type: String, enum: ['manual', 'live_review'] },
   // سجل مراجعات التعديل بعد إنهاء الجلسة (Phase 07): لقطة ما قبل التعديل، آخر 20 فقط — يراها الطاقم فقط
@@ -46,6 +51,18 @@ const studentFollowUpSchema = new mongoose.Schema({
   },
   // التقييم العام (الالتزام والأداء في الجلسة)
   overallGrade: { type: String, enum: GRADES },
+  // تقييم اليوم من 50 (تقييم فرسان الحلقات): بنود يقيّمها المعلم. الحفظ والتبكير والفجر تُحسب على الخادم (utils/dailyEvaluation.js)
+  evaluation: {
+    type: {
+      _id: false,
+      behavior: { type: Number, min: 0, max: 5 },
+      behaviorNote: { type: String, trim: true, maxlength: 300 },
+      attention: { type: Number, min: 0, max: 5 },
+      listening: { type: Number, min: 0, max: 5 },
+      bag: { type: Number, enum: [0, 5] },
+    },
+    default: undefined,
+  },
   // ملاحظة موجهة لولي الأمر — تظهر له بعد إنهاء الجلسة
   parentNote: { type: String, trim: true, maxlength: 500 },
   // ملاحظة داخلية للمعلم والإدارة والمشرف — لا تظهر لولي الأمر أبدًا

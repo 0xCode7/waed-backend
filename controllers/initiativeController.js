@@ -17,6 +17,7 @@ const { hasPermission } = require("./authController");
 const storage = require("../utils/chatStorage");
 const { sniff, MB } = require("../utils/fileType");
 const { scanMedia } = require("../utils/initiativeMedia");
+const { FAJR_PLACES } = require("../utils/dailyEvaluation");
 const clock = require("../utils/clock");
 const L = require("../utils/initiatives");
 
@@ -440,6 +441,13 @@ exports.submitEntry = catchAsync(async (req, res) => {
   if (state.day !== attempt.day) throw new AppError("انتهت صلاحية المحاولة. ابدأ محاولة جديدة", 400, "ATTEMPT_EXPIRED");
   assertConsent(initiative, await consentOf(initiative, student), body.method);
 
+  // مبادرة الفجر: مكان الصلاة مطلوب لأنه أساس درجة الفجر في تقييم اليوم
+  let prayerPlace = null;
+  if (initiative.preset === "fajr") {
+    if (!FAJR_PLACES.includes(body.prayerPlace)) throw new AppError("اختر أين صليت الفجر", 400);
+    prayerPlace = body.prayerPlace;
+  }
+
   let media = null;
   if (body.method === "declaration") {
     if (body.declaration !== true) throw new AppError("أكّد المشاركة بالضغط على خانة التأكيد", 400);
@@ -469,7 +477,7 @@ exports.submitEntry = catchAsync(async (req, res) => {
   let entry;
   try {
     entry = await InitiativeEntry.create({
-      initiative: initiative._id, student: student._id, halaqa: student.halaqa || null, day: state.day, method: body.method,
+      initiative: initiative._id, student: student._id, halaqa: student.halaqa || null, day: state.day, method: body.method, prayerPlace,
       media: media?._id || null, attempt: attempt._id, submittedBy: req.user._id, submittedRole: req.user.role,
       submittedAt: now, localMinutes: L.localParts(now, initiative.timezone).minutes, status, flags,
     });
@@ -489,7 +497,7 @@ exports.submitEntry = catchAsync(async (req, res) => {
   res.status(201).json({
     success: true,
     message: status === "approved" ? "تم تسجيل مشاركتك. بارك الله فيك" : "تم استلام مشاركتك وستتم مراجعتها",
-    data: { id: entry._id, day: entry.day, status: entry.status, method: entry.method },
+    data: { id: entry._id, day: entry.day, status: entry.status, method: entry.method, prayerPlace: entry.prayerPlace },
   });
 });
 
@@ -508,7 +516,7 @@ exports.mine = catchAsync(async (req, res) => {
   const now = clock.now();
   const state = L.windowState(initiative, now);
   const [entries, consent] = await Promise.all([
-    InitiativeEntry.find({ initiative: initiative._id, student: student._id }).sort("-day").select("day method status reviewReason submittedAt submittedRole").lean(),
+    InitiativeEntry.find({ initiative: initiative._id, student: student._id }).sort("-day").select("day method prayerPlace status reviewReason submittedAt submittedRole").lean(),
     consentOf(initiative, student),
   ]);
   const approvedDays = entries.filter((e) => e.status === "approved").map((e) => e.day);
@@ -524,7 +532,7 @@ exports.mine = catchAsync(async (req, res) => {
       windowState: state,
       points: score.points, approvedDays: score.days, longestStreak: score.longestStreak,
       currentStreak: L.currentStreak(approvedDays, lastElapsed, state.day),
-      history: entries.map((e) => ({ day: e.day, method: e.method, status: e.status, reason: e.status === "rejected" ? e.reviewReason : null, submittedRole: e.submittedRole })),
+      history: entries.map((e) => ({ day: e.day, method: e.method, prayerPlace: e.prayerPlace || null, status: e.status, reason: e.status === "rejected" ? e.reviewReason : null, submittedRole: e.submittedRole })),
     },
   });
 });
@@ -611,7 +619,7 @@ exports.listEntries = catchAsync(async (req, res) => {
   res.json({
     success: true,
     data: entries.map((e) => ({
-      id: e._id, day: e.day, method: e.method, status: e.status, flags: e.flags, reviewReason: e.reviewReason || null,
+      id: e._id, day: e.day, method: e.method, prayerPlace: e.prayerPlace || null, status: e.status, flags: e.flags, reviewReason: e.reviewReason || null,
       submittedAt: e.submittedAt, submittedRole: e.submittedRole, submittedBy: e.submittedBy?.name || null,
       student: { id: e.student?._id, name: e.student?.fullName, halaqa: e.student?.halaqa?.name || null },
       media: e.media ? { id: e.media._id, kind: e.media.kind, scanStatus: e.media.scanStatus, purged: Boolean(e.media.purgedAt) } : null,

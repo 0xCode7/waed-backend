@@ -23,6 +23,9 @@ const {
 const {
   ATTENDED, assertAttendance, parseGrade, parsePortion, parseNote, parseMistakeLog, sessionDay,
 } = require("../utils/education");
+const daily = require("../utils/dailyEvaluation");
+const { Initiative, InitiativeEntry } = require("../models/initiativeModel");
+const audit = require("../utils/audit");
 
 const { HOMEWORK_TYPES, HOMEWORK_STATUSES } = Homework;
 const editWindowDays = () => Number(process.env.TEACHER_EDIT_WINDOW_DAYS) || 7;
@@ -117,6 +120,57 @@ async function sessionCounts(sessionIds) {
     map.get(key).recorded += count;
   });
   return (id) => map.get(String(id)) || { present: 0, late: 0, absent: 0, excused: 0, recorded: 0 };
+}
+
+// مشاركات الفجر لليوم (مبادرات preset=fajr): أفضل مشاركة لكل طالب
+async function fajrByStudent(studentIds, day) {
+  if (!studentIds.length) return new Map();
+  const initiatives = await Initiative.find({ preset: "fajr" }).select("_id").lean();
+  if (!initiatives.length) return new Map();
+  const entries = await InitiativeEntry.find({
+    initiative: { $in: initiatives.map((item) => item._id) }, student: { $in: studentIds }, day,
+  }).select("student status prayerPlace").lean();
+  const map = new Map();
+  for (const entry of entries) {
+    const key = String(entry.student);
+    const current = map.get(key);
+    if (!current || (entry.status === "approved" && current.status !== "approved")) {
+      map.set(key, { status: entry.status, place: entry.prayerPlace || null });
+    }
+  }
+  return map;
+}
+
+// تقييم اليوم لكل سجل في الجلسة
+async function dailyFor(session, halaqa, records) {
+  const fajr = await fajrByStudent(records.map((item) => item.student), sessionDay(session));
+  return new Map(records.map((record) => [
+    String(record.student),
+    daily.computeDaily(record, { startTime: halaqa.startTime, fajr: fajr.get(String(record.student)) }),
+  ]));
+}
+
+// مسح/ضبط وقت الوصول تلقائيًا مع الحضور: الحاضر في جلسة اليوم المفتوحة يأخذ وقت الضغط، والغائب بلا وقت وصول
+const isLiveToday = (session) => (session.status || "completed") === "open" && sessionDay(session) === today();
+
+async function syncArrivals(session, items) {
+  const ids = (list) => list.map((item) => new mongoose.Types.ObjectId(String(item.student)));
+  const attended = items.filter((item) => ATTENDED.includes(item.attendance));
+  const away = items.filter((item) => !ATTENDED.includes(item.attendance));
+  const ops = [];
+  if (attended.length && isLiveToday(session)) {
+    ops.push(FollowUp.updateMany(
+      { report: session._id, student: { $in: ids(attended) }, arrivedAt: { $exists: false } },
+      { $set: { arrivedAt: new Date() } },
+    ));
+  }
+  if (away.length) {
+    ops.push(FollowUp.updateMany(
+      { report: session._id, student: { $in: ids(away) }, arrivedAt: { $exists: true } },
+      { $unset: { arrivedAt: 1, arrivalEdited: 1 } },
+    ));
+  }
+  await Promise.all(ops);
 }
 
 const serializeSession = (session, halaqa, extra = {}) => ({
@@ -276,14 +330,16 @@ exports.getSession = catchAsync(async (req, res) => {
   // الدرجة التعليمية حسب الإصدار الساري وقت الجلسة (تُحسب على الخادم فقط)
   const scoringSettings = await scoring.loadScoring();
   const config = scoring.versionAt(scoringSettings, session.completedAt || session.date);
+  const dailyBy = await dailyFor(session, halaqa, records);
   for (const row of students) {
     const checked = homework.filter((h) => String(h.student) === String(row.student._id) && String(h.checkedSession) === String(session._id)).map((h) => h.status);
     row.score = row.record ? scoring.scoreRecord(row.record, checked, config) : null;
+    row.daily = dailyBy.get(String(row.student._id)) || null;
   }
   res.json({
     success: true,
     data: {
-      session: serializeSession(session, halaqa, { counts, rosterSize: roster.filter((item) => item.inHalaqa).length }),
+      session: serializeSession(session, halaqa, { counts, rosterSize: roster.filter((item) => item.inHalaqa).length, startTime: halaqa.startTime || null }),
       review: { correctionStatus: session.correctionStatus || "none", notes: session.reviewNotes || [] },
       scoring: { version: config.version ?? 0, provisional: Boolean(config.provisional) },
       students,
@@ -322,6 +378,7 @@ exports.saveAttendance = catchAsync(async (req, res) => {
     };
   });
   await FollowUp.bulkWrite(operations, { ordered: false });
+  await syncArrivals(session, records.map((item) => ({ student: item.student, attendance: item.attendance })));
   automation.emit("attendance.recorded", { session: session._id, halaqa: halaqa._id, day: sessionDay(session) });
 
   const counts = (await sessionCounts([session._id]))(session._id);
@@ -329,7 +386,7 @@ exports.saveAttendance = catchAsync(async (req, res) => {
 });
 
 // POST /api/sessions/:id/arrivals { student, attendance?: present|late }
-// تسجيل وصول فردي موثّق: جلسة اليوم المفتوحة فقط، ووقت الوصول من ساعة الخادم ولا يُعدّل بعد تسجيله.
+// تسجيل وصول فردي: جلسة اليوم المفتوحة فقط، ووقت الوصول من ساعة الخادم (يعدّله المعلم بعدها من متابعة الطالب).
 exports.recordArrival = catchAsync(async (req, res) => {
   const { session, halaqa } = await loadSession(req.user, req.params.id);
   assertCanEdit(req.user, session, halaqa);
@@ -411,6 +468,41 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
   assign("parentNote", parseNote(body.parentNote, 500, "ملاحظة ولي الأمر"));
   assign("teacherNotes", parseNote(body.teacherNotes, 1000, "الملاحظة الداخلية"));
 
+  // تقييم اليوم: البنود المرسلة تُدمج مع المحفوظ (null لبند = مسحه)
+  if (body.evaluation !== undefined) {
+    if (body.evaluation === null) unset.evaluation = 1;
+    else {
+      const parsed = daily.parseEvaluation(body.evaluation) || {};
+      const merged = { ...(existing?.evaluation?.toObject?.() || existing?.evaluation || {}), ...parsed };
+      for (const [key, value] of Object.entries(body.evaluation)) {
+        if (value === null || value === "") delete merged[key];
+      }
+      if (Object.keys(merged).length) set.evaluation = merged; else unset.evaluation = 1;
+    }
+  }
+
+  // وقت الوصول: يُضبط تلقائيًا في جلسة اليوم، ويعدّله المعلم بـ arrivalTime "HH:MM" بتوقيت المركز
+  let arrivalChange = null;
+  if (ATTENDED.includes(attendance)) {
+    if (body.arrivalTime !== undefined && body.arrivalTime !== null && body.arrivalTime !== "") {
+      const at = daily.dateAtLocalTime(sessionDay(session), body.arrivalTime);
+      if (!existing?.arrivedAt || existing.arrivedAt.getTime() !== at.getTime()) {
+        set.arrivedAt = at;
+        set.arrivalEdited = { at: new Date(), by: req.user._id, from: existing?.arrivedAt || undefined };
+        arrivalChange = { from: daily.localTimeOf(existing?.arrivedAt), to: body.arrivalTime };
+      }
+    } else if (!existing?.arrivedAt && isLiveToday(session)) {
+      set.arrivedAt = new Date();
+    }
+  } else if (existing?.arrivedAt) {
+    unset.arrivedAt = 1;
+    unset.arrivalEdited = 1;
+  }
+  if (!ATTENDED.includes(attendance) && (set.evaluation || (existing?.evaluation && !unset.evaluation))) {
+    unset.evaluation = 1;
+    delete set.evaluation;
+  }
+
   // لا تسميع لطالب غائب
   if (!ATTENDED.includes(attendance)) {
     const hasRecitation = (set.memorization || (existing?.memorization?.surah && !unset.memorization))
@@ -446,7 +538,7 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
   if (Object.keys(unset).length) update.$unset = unset;
   // تعديل بعد إنهاء الجلسة: حفظ لقطة ما قبل التعديل (آخر 20) — لا تُرسل لولي الأمر
   if (existing && session.status === "completed") {
-    const pick = (({ attendance, memorization, review, farReview, overallGrade, parentNote, mistakeLog }) => ({ attendance, memorization, review, farReview, overallGrade, parentNote, mistakeLog }))(existing.toObject());
+    const pick = (({ attendance, memorization, review, farReview, overallGrade, parentNote, mistakeLog, evaluation, arrivedAt }) => ({ attendance, memorization, review, farReview, overallGrade, parentNote, mistakeLog, evaluation, arrivedAt }))(existing.toObject());
     update.$push = { revisions: { $each: [{ at: new Date(), by: req.user._id, byName: req.user.name, before: pick }], $slice: -20 } };
   }
   const record = await FollowUp.findOneAndUpdate(
@@ -480,8 +572,19 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
     })));
   }
 
+  if (arrivalChange) {
+    await audit.record(req.user, {
+      action: "session.arrival_edit",
+      entity: { type: "student", id: student._id, label: student.fullName },
+      summary: `تعديل وقت وصول ${student.fullName} في جلسة ${sessionDay(session)}`,
+      changes: [{ field: "arrivalTime", from: arrivalChange.from, to: arrivalChange.to }],
+      meta: { session: session._id, halaqa: halaqa._id },
+    });
+  }
+
   const homework = await Homework.find({ student: student._id, $or: [{ session: session._id }, { checkedSession: session._id }] }).lean();
-  res.json({ success: true, message: "تم حفظ متابعة الطالب", data: { record, homework } });
+  const recordDaily = (await dailyFor(session, halaqa, [record.toObject()])).get(String(student._id)) || null;
+  res.json({ success: true, message: "تم حفظ متابعة الطالب", data: { record, homework, daily: recordDaily } });
 });
 
 // POST /api/sessions/:id/homework { homework: {...}, students?: [ids] } — واجب موحد لعدة طلاب
@@ -515,6 +618,22 @@ exports.assignBulkHomework = catchAsync(async (req, res) => {
   res.json({ success: true, message: `تم إسناد الواجب لـ ${studentIds.length} طالب`, data: { count: studentIds.length } });
 });
 
+// إنهاء الجلسة يتطلب تقييم اليوم كاملًا لكل طالب حاضر (الفجر يأتي من المبادرة ولا يمنع الإنهاء)
+async function assertEvaluationsComplete(session, halaqa) {
+  if (!daily.completionRequired()) return;
+  const records = await FollowUp.find({ report: session._id, attendance: { $in: ATTENDED } }).lean();
+  if (!records.length) return;
+  const dailyBy = await dailyFor(session, halaqa, records);
+  const incomplete = records
+    .map((record) => ({ student: String(record.student), missing: daily.missingForCompletion(dailyBy.get(String(record.student))) }))
+    .filter((item) => item.missing.length);
+  if (!incomplete.length) return;
+  const labels = new Map(daily.ITEMS.map((item) => [item.key, item.label]));
+  labels.set("punctuality", "وقت الوصول");
+  const fields = [...new Set(incomplete.flatMap((item) => item.missing))].map((key) => labels.get(key));
+  throw new AppError(`أكمل تقييم ${incomplete.length} طالب قبل إنهاء الجلسة: ${fields.join("، ")}`, 400, "EVALUATION_INCOMPLETE");
+}
+
 // PATCH /api/sessions/:id { generalTopic?, generalNotes?, status? } — بيانات الجلسة وإنهاؤها
 exports.updateSession = catchAsync(async (req, res) => {
   const { session, halaqa } = await loadSession(req.user, req.params.id);
@@ -530,6 +649,7 @@ exports.updateSession = catchAsync(async (req, res) => {
   if (req.body.status !== undefined) {
     if (!["open", "completed"].includes(req.body.status)) throw new AppError("حالة الجلسة غير صحيحة", 400);
     if (req.body.status === "completed" && session.status !== "completed") {
+      await assertEvaluationsComplete(session, halaqa);
       justCompleted = true;
       session.status = "completed";
       session.completedAt = new Date();

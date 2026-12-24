@@ -25,6 +25,8 @@ Object.assign(process.env, {
   LOGIN_MAX_FAILS_PER_ACCOUNT: "5",
   LOGIN_MAX_FAILS_PER_IP: "30",
   LOGIN_RATE_WINDOW_MINUTES: "15",
+  // اختبارات الجلسات القديمة لا تملأ تقييم اليوم؛ اختبار dailyEvaluation يفعّل الإلزام بنفسه
+  DAILY_EVALUATION_REQUIRED: "false",
 });
 
 const mongoose = require("mongoose");
