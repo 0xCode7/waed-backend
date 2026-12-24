@@ -16,3 +16,18 @@ test('verified Hafs KFQC manifest covers every printed page and coordinate file'
     }
   }
 });
+
+test('every page of the other riwayat is pinned by size and fingerprint', () => {
+  const { version, files } = require('../data/quran-riwayat-manifest.json');
+  assert.equal(version, manifest.version);
+  assert.equal(Object.keys(files).length, 604 * 2 * 4);
+  for (const riwayah of ['shubah', 'warsh', 'qalon', 'douri']) {
+    for (let page = 1; page <= 604; page += 1) {
+      for (const extension of ['svg', 'json']) {
+        const [bytes, sha256] = files[`${riwayah}-kfqc/${String(page).padStart(3, '0')}.${extension}`];
+        assert.ok(bytes > 0);
+        assert.match(sha256, /^[a-f0-9]{64}$/);
+      }
+    }
+  }
+});

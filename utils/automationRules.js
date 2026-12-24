@@ -72,10 +72,11 @@ function validateRule({ event, action, conditions = {}, config = {} }) {
   } else if (action === 'listening.create') {
     const n = (v, label, min, max) => { const x = Number(v); if (!Number.isInteger(x) || x < min || x > max) throw new AppError(`${label} غير صحيح`, 400); return x; };
     if (!/^ar\.[a-z0-9._-]+$/i.test(String(cfg.reciter || ''))) throw new AppError('اختر القارئ', 400);
-    const { ayahCount } = require('./quran');
+    const reciters = require('./reciters');
     const surah = n(cfg.surah, 'السورة', 1, 114);
-    const fromAyah = n(cfg.fromAyah, 'آية البداية', 1, ayahCount(surah));
-    out = { reciter: String(cfg.reciter), reciterName: text(cfg.reciterName, 80, 'اسم القارئ'), surah, fromAyah, toAyah: n(cfg.toAyah ?? fromAyah, 'آية النهاية', fromAyah, ayahCount(surah)), repeats: n(cfg.repeats ?? 1, 'التكرار', 1, 100), dueInDays: n(cfg.dueInDays ?? 3, 'المهلة', 1, 30) };
+    const fromAyah = n(cfg.fromAyah, 'آية البداية', 1, reciters.ayahCountOf(cfg.reciter, surah));
+    if (!reciters.hasSurah(cfg.reciter, surah)) throw new AppError('هذه السورة غير متاحة بصوت هذا القارئ', 400);
+    out = { reciter: String(cfg.reciter), reciterName: text(cfg.reciterName, 80, 'اسم القارئ'), surah, fromAyah, toAyah: n(cfg.toAyah ?? fromAyah, 'آية النهاية', fromAyah, reciters.ayahCountOf(cfg.reciter, surah)), repeats: n(cfg.repeats ?? 1, 'التكرار', 1, 100), dueInDays: n(cfg.dueInDays ?? 3, 'المهلة', 1, 30) };
   } else if (action === 'period_report.generate') {
     out = { publish: cfg.publish === true };
   } else if (action === 'award.nominate' || action === 'award.generate') {

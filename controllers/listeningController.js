@@ -7,11 +7,12 @@ const Halaqa = require('../models/halaqaModel');
 const AppError = require('../utils/appError');
 const { assertObjectId } = require('../utils/validation');
 const { scopedHalaqaIds } = require('../utils/scope');
-const { ayahCount, surahName } = require('../utils/quran');
+const { surahName } = require('../utils/quran');
 const { notify } = require('../utils/notify');
 const { pageParams, paginate } = require('../utils/paginate');
 const { ayahDurationMs } = require('../utils/ayahDuration');
 const automation = require('../utils/automationEngine');
+const reciters = require('../utils/reciters');
 
 const EDITION = /^ar\.[a-z0-9._-]+$/i;
 // أقل زمن بين انتهاء آيتين متتاليتين (600ms): أقصر الآيات بسرعة 1.5× تبقى فوقه، والاكتمال الفوري أو المتوازي مستحيل
@@ -79,7 +80,8 @@ exports.createListening = async (req, res) => {
   const b = object(req.body);
   if (!EDITION.test(String(b.reciter || ''))) throw new AppError('اختر القارئ', 400);
   const surah = int(b.surah, 'رقم السورة', 1, 114);
-  const count = ayahCount(surah);
+  const count = reciters.ayahCountOf(b.reciter, surah);
+  if (!reciters.hasSurah(b.reciter, surah)) throw new AppError('هذه السورة غير متاحة بصوت هذا القارئ', 400);
   const fromAyah = int(b.fromAyah, 'آية البداية', 1, count);
   const toAyah = int(b.toAyah ?? fromAyah, 'آية النهاية', fromAyah, count);
   const repeats = int(b.repeats ?? 1, 'عدد التكرار', 1, 100);

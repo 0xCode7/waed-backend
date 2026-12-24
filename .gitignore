@@ -9,3 +9,5 @@ data/*credentials*.csv
 .previous-deploy-commit
 # تصحيحات الاستيراد المحلية (تحتوي أسماء طلاب حقيقية)
 data/*.json
+# بيانات المصحف والقراء العامة جزء من الكود
+!data/quran-*.json

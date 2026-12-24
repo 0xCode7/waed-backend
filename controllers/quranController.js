@@ -9,11 +9,15 @@ const path = require("path");
 const zlib = require("zlib");
 const { promisify } = require("util");
 const manifest = require("../data/quran-mushaf-manifest.json");
+// بصمات صفحات الروايات الأخرى (ورش، قالون، الدوري، شعبة): الاسم ← [الحجم، SHA-256]
+const riwayatManifest = require("../data/quran-riwayat-manifest.json");
+const { RIWAYAT } = require("../utils/riwayat");
 
 const MUSHAF_VERSION = "v1.1.1";
 const MUSHAF_ORIGIN = `https://cdn.quran.ws/svg/pages/${MUSHAF_VERSION}`;
 const MUSHAF_CACHE_LIMIT = 12;
 const mushafFiles = new Map(manifest.files.map((file) => [file.name, file]));
+for (const [name, [bytes, sha256]] of Object.entries(riwayatManifest.files)) mushafFiles.set(name, { name, bytes, sha256 });
 const mushafCache = new Map();
 const pendingMushafFiles = new Map();
 const gzip = promisify(zlib.gzip);
@@ -39,6 +43,15 @@ async function verifiedDiskFile(name, expected) {
   return null;
 }
 
+const MIN_FREE_BYTES = 3 * 1024 ** 3;
+async function roomyDisk() {
+  try {
+    await fs.mkdir(MUSHAF_DISK_DIR, { recursive: true });
+    const { bavail, bsize } = await fs.statfs(MUSHAF_DISK_DIR);
+    return bavail * bsize > MIN_FREE_BYTES;
+  } catch { return false; }
+}
+
 async function downloadMushafFile(name, expected) {
   const existing = await verifiedDiskFile(name, expected);
   if (existing) return existing;
@@ -48,6 +61,8 @@ async function downloadMushafFile(name, expected) {
   if (buffer.length !== expected.bytes || digest(buffer) !== expected.sha256) {
     throw new AppError("فشل التحقق من سلامة صفحة المصحف", 502);
   }
+  // الروايات الأخرى اختيارية (حوالي 1.2GB لو فُتحت كلها): لا تُخزن إن كانت مساحة الخادم قليلة، وتُجلب عند الطلب
+  if (!name.startsWith("hafs-") && !(await roomyDisk())) return buffer;
   const target = path.join(MUSHAF_DISK_DIR, name);
   await fs.mkdir(path.dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
@@ -60,10 +75,11 @@ async function downloadMushafFile(name, expected) {
   return buffer;
 }
 
-function pageFile(page, extension) {
+function pageFile(page, extension, riwayah = "hafs") {
+  if (!RIWAYAT.includes(riwayah)) throw new AppError("الرواية غير متاحة", 404);
   const value = Number(page);
   if (!Number.isInteger(value) || value < 1 || value > 604) throw new AppError("رقم صفحة المصحف غير صحيح", 400);
-  return `hafs-kfqc/${String(value).padStart(3, "0")}.${extension}`;
+  return `${riwayah}-kfqc/${String(value).padStart(3, "0")}.${extension}`;
 }
 
 async function verifiedMushafFile(name) {
@@ -83,17 +99,17 @@ async function verifiedMushafFile(name) {
   return buffer;
 }
 
-// صفحات مصحف المدينة (حفص، KFQC) تمر عبر خادم WAED وتتحقق من بصمة الإصدار قبل العرض.
+// صفحات مصحف المدينة (KFQC: حفص والروايات الأخرى) تمر عبر خادم WAED وتتحقق من بصمة الإصدار قبل العرض.
 exports.getMushafPage = catchAsync(async (req, res) => {
   const extension = req.params.extension;
   if (!['svg', 'json'].includes(extension)) throw new AppError("نوع ملف المصحف غير صحيح", 404);
-  const name = pageFile(req.params.page, extension);
+  const name = pageFile(req.params.page, extension, req.params.riwayah);
   const buffer = await verifiedMushafFile(name);
   res.set({
     "Content-Type": extension === "svg" ? "image/svg+xml; charset=utf-8" : "application/json; charset=utf-8",
     "Cache-Control": "public, max-age=604800, immutable",
     "Cross-Origin-Resource-Policy": "cross-origin",
-    "X-Quran-Source": "KFGQPC-Madinah-Hafs",
+    "X-Quran-Source": `KFGQPC-Madinah-${name[0].toUpperCase()}${name.slice(1, name.indexOf("-"))}`,
   });
   res.vary("Accept-Encoding");
   if (req.acceptsEncodings("gzip", "identity") === "gzip") {
