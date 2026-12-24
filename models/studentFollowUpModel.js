@@ -63,6 +63,11 @@ const studentFollowUpSchema = new mongoose.Schema({
     },
     default: undefined,
   },
+  // قرار المعلم: إرسال ملاحظة السلوك / التقييم الكامل من 50 لولي الأمر (بشكل خاص، لا للغرفة)
+  shareBehavior: { type: Boolean, default: undefined },
+  shareReport: { type: Boolean, default: undefined },
+  // لقطة ما شاركه المعلم فعلًا مع ولي الأمر (تُحدَّث عند الإنهاء أو تعديل جلسة مكتملة) — الحقل الوحيد من التقييم الذي يصل لولي الأمر
+  sharedWithParent: { type: mongoose.Schema.Types.Mixed, default: undefined },
   // ملاحظة موجهة لولي الأمر — تظهر له بعد إنهاء الجلسة
   parentNote: { type: String, trim: true, maxlength: 500 },
   // ملاحظة داخلية للمعلم والإدارة والمشرف — لا تظهر لولي الأمر أبدًا

@@ -71,10 +71,15 @@ function localTimeOf(date) {
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-// التبكير: في الموعد أو قبله 5، تأخير حتى ربع ساعة 3، أقل من نصف ساعة 1، نصف ساعة فأكثر 0
+// سماح الوصول: حتى 5 دقائق بعد الموعد يُعد في الموعد (نفس قاعدة «أول الحاضرين»)
+const ON_TIME_GRACE_MINUTES = 5;
+// صورة «أول الحاضرين» تُرسل بعد 10 دقائق من الموعد (5 دقائق إضافية لتسجيل الحضور)
+const FIRST_ATTENDEES_POST_AFTER_MINUTES = 10;
+
+// التبكير: حتى 5 دقائق بعد الموعد 5، حتى ربع ساعة 3، أقل من نصف ساعة 1، نصف ساعة فأكثر 0
 function punctualityPoints(minutesLate) {
   if (minutesLate === null || minutesLate === undefined) return null;
-  if (minutesLate <= 0) return 5;
+  if (minutesLate <= ON_TIME_GRACE_MINUTES) return 5;
   if (minutesLate <= 15) return 3;
   if (minutesLate < 30) return 1;
   return 0;
@@ -163,7 +168,7 @@ function completionRequired(requestedByClient) {
 }
 
 module.exports = {
-  MAX_TOTAL, GRADE_POINTS, FAJR_PLACES, FAJR_PLACE_LABELS, FAJR_POINTS, ITEMS,
+  MAX_TOTAL, GRADE_POINTS, ON_TIME_GRACE_MINUTES, FIRST_ATTENDEES_POST_AFTER_MINUTES, localMinutes, minutesOfTime, FAJR_PLACES, FAJR_PLACE_LABELS, FAJR_POINTS, ITEMS,
   punctualityPoints, minutesLateOf, localTimeOf, dateAtLocalTime, parseEvaluation, computeDaily, missingForCompletion,
   completionRequired,
 };

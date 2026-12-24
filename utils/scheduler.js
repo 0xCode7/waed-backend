@@ -9,6 +9,7 @@ const initiativeMedia = require("./initiativeMedia");
 const { today, addDays, weekdayOf } = require("./dates");
 const automation = require("./automationEngine");
 const liveJobs = require("./liveJobs");
+const firstAttendees = require("./firstAttendeesPost");
 
 const MAX_DAILY_ATTEMPTS = 3;
 
@@ -86,6 +87,12 @@ const JOBS = [
     },
   },
   // WAED Live: معالجة صندوق أحداث الوسائط المتبقي + المصالحة + التنظيف (تحت نفس قفل الأحداث)
+  {
+    // «أول الحاضرين»: بطاقة لغرفة الحلقة بعد 10 دقائق من موعدها
+    name: "first-attendees",
+    everyMs: 60 * 1000,
+    run: async () => runLocked("first-attendees", () => firstAttendees.run({ post: require("../controllers/chatController").postToHalaqaRoom }), { ttlMs: 5 * 60 * 1000 }),
+  },
   {
     name: "live-events",
     everyMs: 60 * 1000,

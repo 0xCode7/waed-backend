@@ -13,7 +13,7 @@ const { assertObjectId } = require("../utils/validation");
 const { canAccessHalaqa, halaqaFieldScope } = require("../utils/scope");
 const { effectiveDays } = require("../utils/schedule");
 const { ayahCount } = require("../utils/quran");
-const { notifySessionCompleted } = require("../utils/notify");
+const { notify, notifySessionCompleted } = require("../utils/notify");
 const scoring = require("../utils/reportScoring");
 const automation = require("../utils/automationEngine");
 const { enrolledStudentIds, parseMeetingLink } = require("../utils/enrollment");
@@ -24,6 +24,9 @@ const {
   ATTENDED, assertAttendance, parseGrade, parsePortion, parseNote, parseMistakeLog, sessionDay,
 } = require("../utils/education");
 const daily = require("../utils/dailyEvaluation");
+const sessionReport = require("../utils/sessionReport");
+const { postToHalaqaRoom } = require("./chatController");
+const incidents = require("../utils/studentIncidents");
 const { Initiative, InitiativeEntry } = require("../models/initiativeModel");
 const audit = require("../utils/audit");
 
@@ -151,6 +154,37 @@ async function dailyFor(session, halaqa, records) {
 }
 
 // مسح/ضبط وقت الوصول تلقائيًا مع الحضور: الحاضر في جلسة اليوم المفتوحة يأخذ وقت الضغط، والغائب بلا وقت وصول
+// مشاركة ملاحظة السلوك / التقييم الكامل مع ولي الأمر (خاصة) + إشعاره بما تغيّر
+async function shareWithParents(session, halaqa, records) {
+  const dailyBy = await dailyFor(session, halaqa, records);
+  const changed = await sessionReport.syncParentShares(session, halaqa, dailyBy, records);
+  if (!changed.length) return;
+  const students = await Student.find({ _id: { $in: changed.map((item) => item.student) } }).select("fullName parent").lean();
+  const day = sessionDay(session);
+  await notify(students.filter((student) => student.parent).map((student) => {
+    const snapshot = changed.find((item) => String(item.student) === String(student._id)).snapshot;
+    const name = student.fullName.split(" ")[0];
+    return {
+      user: student.parent,
+      type: "followup",
+      key: `share:${session._id}:${student._id}:${snapshot.at.getTime()}`,
+      title: snapshot.report ? `تقرير ${name} الكامل — ${day}` : `ملاحظة من المعلم عن ${name}`,
+      body: snapshot.report ? `مجموع اليوم ${snapshot.report.total} من ${snapshot.report.max}` : snapshot.behavior.note,
+      link: `/dashboard/children/${student._id}?tab=records`,
+    };
+  }));
+}
+
+// تقرير الجلسة لغرفة الحلقة (مرة واحدة لكل جلسة؛ إعادة الإنهاء تحدّث نفس البطاقة)
+async function postSessionReport(session, halaqa, user) {
+  const report = await sessionReport.buildGroupReport(session, halaqa);
+  if (!report.students.length) return;
+  await postToHalaqaRoom({
+    halaqaId: halaqa._id, sender: user, kind: "session_report",
+    text: sessionReport.reportText(report), payload: report, key: `session-report-${session._id}`,
+  });
+}
+
 const isLiveToday = (session) => (session.status || "completed") === "open" && sessionDay(session) === today();
 
 async function syncArrivals(session, items) {
@@ -465,6 +499,11 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
   assign("farReview", parsePortion(body.farReview, { graded: true, label: "المراجعة البعيدة" }));
   assign("mistakeLog", parseMistakeLog(body.mistakeLog));
   if (body.overallGrade !== undefined) assign("overallGrade", parseGrade(body.overallGrade, "التقييم العام"));
+  for (const key of ["shareBehavior", "shareReport"]) {
+    if (body[key] === undefined) continue;
+    if (typeof body[key] !== "boolean") throw new AppError("بيانات الإرسال لولي الأمر غير صحيحة", 400);
+    if (body[key]) set[key] = true; else unset[key] = 1;
+  }
   assign("parentNote", parseNote(body.parentNote, 500, "ملاحظة ولي الأمر"));
   assign("teacherNotes", parseNote(body.teacherNotes, 1000, "الملاحظة الداخلية"));
 
@@ -582,6 +621,17 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
     });
   }
 
+  // ملاحظة السلوك تُسجَّل في كارت الطالب تلقائيًا (للطاقم فقط)
+  await incidents.syncFromEvaluation({ record, session, halaqa, user: req.user });
+  // جلسة مكتملة: ما يُشارك مع ولي الأمر يتحدث فورًا
+  if (session.status === "completed") {
+    try {
+      await shareWithParents(session, halaqa, [record.toObject()]);
+    } catch (error) {
+      console.error("[session] parent share failed:", error.message);
+    }
+  }
+
   const homework = await Homework.find({ student: student._id, $or: [{ session: session._id }, { checkedSession: session._id }] }).lean();
   const recordDaily = (await dailyFor(session, halaqa, [record.toObject()])).get(String(student._id)) || null;
   res.json({ success: true, message: "تم حفظ متابعة الطالب", data: { record, homework, daily: recordDaily } });
@@ -665,6 +715,13 @@ exports.updateSession = catchAsync(async (req, res) => {
   // الإشعارات بعد نجاح الإنهاء فقط (مفاتيح ثابتة تمنع التكرار لو أُعيد فتح الجلسة وإنهاؤها)
   if (justCompleted) {
     await notifySessionCompleted(session);
+    try {
+      const records = await FollowUp.find({ report: session._id }).lean();
+      await shareWithParents(session, halaqa, records);
+      await postSessionReport(session, halaqa, req.user);
+    } catch (error) {
+      console.error("[session] report/share after completion failed:", error.message);
+    }
     automation.emit("session.completed", { session: session._id, halaqa: halaqa._id, day: sessionDay(session) });
   }
   const counts = (await sessionCounts([session._id]))(session._id);

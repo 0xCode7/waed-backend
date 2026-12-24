@@ -117,17 +117,66 @@ describe("daily evaluation out of 50", () => {
       memorization: portion(81, "good"),
       review: portion(82, "repeat"),
       farReview: portion(83, "good"),
-      evaluation: { behavior: 3, attention: 3, listening: 3, bag: 0 },
+      evaluation: { behavior: 3, attention: 3, listening: 3, bag: 0, behaviorNote: "يحتاج تشجيع" },
+      shareBehavior: true,
+      shareReport: true,
+      parentNote: "بارك الله فيك، استمر",
     });
     assert.equal(fill.status, 200, JSON.stringify(fill.json));
     const done = await api("PATCH", `/sessions/${ctx.session}`, ctx.T1, { status: "completed", dailyEvaluation: true });
     assert.equal(done.status, 200, JSON.stringify(done.json));
   });
 
-  test("parents never receive the evaluation fields or the behavior note", async () => {
+  test("parents never receive the evaluation fields or an unshared behavior note", async () => {
     const res = await api("GET", "/parent/dashboard", ctx.P1);
     const text = JSON.stringify(res.json);
     assert.equal(text.includes("هادئ"), false);
-    assert.equal(/"evaluation"|"arrivalEdited"|"behaviorNote"/.test(text), false);
+    assert.equal(/"evaluation"|"arrivalEdited"|"behaviorNote"|"shareBehavior"/.test(text), false);
+  });
+
+  test("the teacher's chosen shares reach the parent privately", async () => {
+    const res = await api("GET", `/students/${ctx.b._id}/follow-ups`, ctx.P1);
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    const record = res.json.data.find((item) => item.sharedWithParent);
+    assert.ok(record, "shared snapshot is visible to the parent");
+    assert.equal(record.sharedWithParent.behavior.note, "يحتاج تشجيع");
+    assert.equal(record.sharedWithParent.report.max, 50);
+    assert.equal(record.parentNote, "بارك الله فيك، استمر");
+    const other = await api("GET", `/students/${ctx.a._id}/follow-ups`, ctx.P1);
+    assert.equal(JSON.stringify(other.json).includes("sharedWithParent"), false);
+  });
+
+  test("completing the session posts one report card to the halaqa room, without private data", async () => {
+    const rooms = await api("GET", "/chat/conversations", ctx.P1);
+    const room = rooms.json.data.find((item) => item.type === "halaqa");
+    assert.ok(room, "parent is a member of the halaqa room");
+    const messages = await api("GET", `/chat/conversations/${room.id}/messages`, ctx.P1);
+    const cards = messages.json.data.filter((m) => m.kind === "session_report");
+    assert.equal(cards.length, 1, "re-completing the session updates the same card");
+    const report = cards[0].payload;
+    assert.deepEqual(report.attendance, { present: 2, recorded: 3 });
+    assert.deepEqual(report.students.map((r) => r.name).sort(), ["طالب أ", "طالب ب"].sort());
+    assert.deepEqual(report.fajrHeroes, ["طالب أ"]);
+    const text = JSON.stringify(cards[0]);
+    assert.equal(text.includes("طالب ج"), false, "absent students are not named");
+    for (const leak of ["هادئ", "يحتاج تشجيع", "behavior", "total", "evaluation", "arrivedAt"]) {
+      assert.equal(text.includes(leak), false, `room card leaked ${leak}`);
+    }
+  });
+
+  test("behavior notes appear on the staff-only student card", async () => {
+    const card = await api("GET", `/students/${ctx.a._id}/card`, ctx.T1);
+    assert.equal(card.status, 200, JSON.stringify(card.json));
+    const auto = card.json.data.incidents.find((item) => item.source === "daily_evaluation");
+    assert.equal(auto.description, "هادئ");
+    assert.equal(card.json.data.attendance.present, 1);
+    assert.equal((await api("GET", `/students/${ctx.a._id}/card`, ctx.P1)).status, 403);
+
+    const added = await api("POST", `/students/${ctx.a._id}/incidents`, ctx.T1, { kind: "parent_complaint", description: "شكوى تجريبية", action: "تم التواصل" });
+    assert.equal(added.status, 201, JSON.stringify(added.json));
+    assert.equal((await api("POST", `/students/${ctx.a._id}/incidents`, ctx.T1, { kind: "nope", description: "x" })).status, 400);
+    assert.equal((await api("DELETE", `/students/${ctx.a._id}/incidents/${auto.id}`, ctx.T1)).status, 400);
+    assert.equal((await api("DELETE", `/students/${ctx.a._id}/incidents/${added.json.data.id}`, ctx.T1)).status, 200);
+    assert.equal((await api("GET", `/students/${ctx.a._id}/photo`, ctx.P1)).status, 404);
   });
 });

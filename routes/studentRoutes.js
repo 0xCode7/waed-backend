@@ -5,6 +5,7 @@ const subscriptions = require("../controllers/subscriptionController");
 const education = require("../controllers/educationController");
 const bulk = require("../controllers/bulkController");
 const studentAccount = require("../controllers/studentAccountController");
+const card = require("../controllers/studentCardController");
 const router = express.Router();
 
 router.use(auth.protect);
@@ -25,6 +26,16 @@ router.route("/:id/subscription")
   .put(auth.allowPermission("finance"), subscriptions.upsertStudentSubscription);
 router.post("/:id/subscription/payments", auth.allowPermission("finance"), subscriptions.recordPayment);
 router.delete("/:id/subscription/payments/:paymentId", auth.allowPermission("finance"), subscriptions.deletePayment);
+// كارت الطالب: للطاقم فقط (ولي الأمر لا يرى المشاكل والشكاوى)
+router.get("/:id/card", auth.allowTo("admin", "teacher", "supervisor"), card.getCard);
+router.post("/:id/incidents", auth.allowTo("admin", "teacher", "supervisor"), card.addIncident);
+router.route("/:id/incidents/:incidentId")
+  .patch(auth.allowTo("admin", "teacher", "supervisor"), card.updateIncident)
+  .delete(auth.allowTo("admin", "teacher", "supervisor"), card.deleteIncident);
+router.route("/:id/photo")
+  .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), card.getPhoto)
+  .put(auth.allowTo("admin"), express.raw({ type: () => true, limit: "4mb" }), card.uploadPhoto)
+  .delete(auth.allowTo("admin"), card.deletePhoto);
 router.route("/:id")
   .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getStudent)
   .patch(auth.allowTo("admin"), students.updateStudent);

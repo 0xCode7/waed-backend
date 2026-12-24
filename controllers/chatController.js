@@ -64,6 +64,7 @@ function messageView(m) {
     sender: { id: m.sender?._id || m.sender, name: m.senderName, role: m.senderRole },
     kind: deleted ? "text" : m.kind,
     text: deleted ? null : m.text || "",
+    payload: deleted || !m.payload ? null : m.payload,
     attachment: deleted ? null : attachmentView(m.attachment && m.attachment._id ? m.attachment : null),
     replyTo: reply ? {
       id: reply._id,
@@ -467,6 +468,42 @@ exports.syncProgramRoomsSafe = async (programId) => {
     });
   } catch (error) {
     console.error("[chat] program rooms sync failed:", error.message);
+  }
+};
+
+// ===== رسائل النظام في غرفة الحلقة (تقرير الجلسة / أول الحاضرين) =====
+// key يمنع التكرار: نفس المفتاح يحدّث البطاقة الموجودة بدل إرسال رسالة جديدة.
+// فشل الإرسال لا يُفشل العملية الأصلية.
+exports.postToHalaqaRoom = async ({ halaqaId, sender, kind, text, payload, key }) => {
+  try {
+    const synced = await access.syncHalaqaRoom(halaqaId);
+    const conversation = synced?.conversation || await Conversation.findOne({ type: "halaqa", halaqa: halaqaId });
+    if (!conversation || conversation.status !== "active") return null;
+    const existing = await Message.findOne({ sender: sender._id, clientKey: key });
+    if (existing) {
+      await Message.updateOne({ _id: existing._id }, { text, payload });
+      const full = await Message.findById(existing._id).populate(MESSAGE_POPULATE).lean();
+      const members = await Member.find({ conversation: conversation._id, active: true }).select("user").lean();
+      events.publish(members.map((m) => m.user), "message", { conversationId: conversation._id, message: messageView(full), category: messageCategory(conversation) });
+      return { id: existing._id, updated: true };
+    }
+    const message = await Message.create({
+      conversation: conversation._id, sender: sender._id, senderName: sender.name, senderRole: sender.role,
+      kind, text, payload, clientKey: key,
+    });
+    await Conversation.updateOne({ _id: conversation._id }, {
+      lastMessage: { text: clip(text, 120), kind, senderName: sender.name, at: message.createdAt },
+      lastMessageAt: message.createdAt,
+    });
+    const full = await Message.findById(message._id).populate(MESSAGE_POPULATE).lean();
+    const view = messageView(full);
+    const recipients = await notifyRecipients(conversation, { id: view.id, text }, sender);
+    events.publish([...recipients, sender._id], "message", { conversationId: conversation._id, message: view, category: messageCategory(conversation) });
+    return { id: message._id, updated: false };
+  } catch (error) {
+    if (error?.code === 11000) return null;
+    console.error(`[chat] ${kind} post failed:`, error.message);
+    return null;
   }
 };
 

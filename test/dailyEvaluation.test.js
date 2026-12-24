@@ -25,10 +25,11 @@ test("memorization grades map to 5..1", () => {
   assert.deepEqual(d.GRADE_POINTS, { excellent: 5, very_good: 4, good: 3, weak: 2, repeat: 1 });
 });
 
-test("punctuality: on time 5, up to 15 min 3, under 30 min 1, 30+ 0", () => {
+test("punctuality: up to 5 min grace 5, up to 15 min 3, under 30 min 1, 30+ 0", () => {
   assert.equal(d.punctualityPoints(-10), 5);
   assert.equal(d.punctualityPoints(0), 5);
-  assert.equal(d.punctualityPoints(1), 3);
+  assert.equal(d.punctualityPoints(5), 5);
+  assert.equal(d.punctualityPoints(6), 3);
   assert.equal(d.punctualityPoints(15), 3);
   assert.equal(d.punctualityPoints(16), 1);
   assert.equal(d.punctualityPoints(29), 1);

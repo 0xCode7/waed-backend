@@ -6,7 +6,9 @@ const messageSchema = new mongoose.Schema({
   sender: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   senderName: { type: String, trim: true },
   senderRole: { type: String, trim: true },
-  kind: { type: String, enum: ["text", "attachment"], default: "text" },
+  // session_report / first_attendees: بطاقات يرسلها النظام لغرفة الحلقة (payload مبني بحقول مسموحة فقط)
+  kind: { type: String, enum: ["text", "attachment", "session_report", "first_attendees"], default: "text" },
+  payload: { type: mongoose.Schema.Types.Mixed, default: undefined },
   text: { type: String, trim: true, maxlength: 4000 },
   attachment: { type: mongoose.Schema.Types.ObjectId, ref: "Attachment", default: null },
   replyTo: { type: mongoose.Schema.Types.ObjectId, ref: "Message", default: null },

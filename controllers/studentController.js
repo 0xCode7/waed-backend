@@ -283,3 +283,4 @@ exports.getStudentFollowUps = catchAsync(async (req, res) => {
     : items.map(staffRecord);
   res.json({ success: true, results: data.length, total, page, pages: Math.ceil(total / limit), data });
 });
+exports._studentQueryFor = studentQueryFor;
