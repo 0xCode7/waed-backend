@@ -21,13 +21,15 @@ before(async () => {
   await h.start();
   const t1 = await h.createUser({ name: "معلم التقييم", phone: "01100000201", role: "teacher" });
   const p1 = await h.createUser({ name: "ولي أمر التقييم", phone: "01200000201", role: "parent" });
-  const halaqa = await Halaqa.create({ name: "حلقة التقييم", teacher: t1._id, days: [0, 1, 2, 3, 4, 5, 6], startTime: "16:00" });
+  const s1 = await h.createUser({ name: "مشرف التقييم", phone: "01100000202", role: "supervisor" });
+  const halaqa = await Halaqa.create({ name: "حلقة التقييم", teacher: t1._id, supervisor: s1._id, days: [0, 1, 2, 3, 4, 5, 6], startTime: "16:00" });
   const a = await Student.create({ fullName: "طالب أ", age: 9, gender: "male", parent: p1._id, halaqa: halaqa._id });
   const b = await Student.create({ fullName: "طالب ب", age: 9, gender: "male", parent: p1._id, halaqa: halaqa._id });
   const c = await Student.create({ fullName: "طالب ج", age: 9, gender: "male", parent: p1._id, halaqa: halaqa._id });
   Object.assign(ctx, { t1, p1, halaqa, a, b, c });
   ctx.T1 = (await h.login("01100000201")).token;
   ctx.P1 = (await h.login("01200000201")).token;
+  ctx.S1 = (await h.login("01100000202")).token;
   const opened = await api("POST", "/sessions", ctx.T1, { halaqa: String(halaqa._id) });
   assert.ok([200, 201].includes(opened.status), JSON.stringify(opened.json));
   ctx.session = opened.json.data._id;
@@ -144,6 +146,23 @@ describe("daily evaluation out of 50", () => {
     assert.equal(record.parentNote, "بارك الله فيك، استمر");
     const other = await api("GET", `/students/${ctx.a._id}/follow-ups`, ctx.P1);
     assert.equal(JSON.stringify(other.json).includes("sharedWithParent"), false);
+  });
+
+  test("the teacher's completed report waits for the supervisor's review before reaching the room", async () => {
+    const rooms = await api("GET", "/chat/conversations", ctx.P1);
+    const room = rooms.json.data.find((item) => item.type === "halaqa");
+    const before = await api("GET", `/chat/conversations/${room.id}/messages`, ctx.P1);
+    assert.equal(before.json.data.filter((m) => m.kind === "session_report").length, 0, "not published before review");
+
+    const queue = await api("GET", "/sessions/report-review", ctx.S1);
+    assert.equal(queue.status, 200, JSON.stringify(queue.json));
+    assert.deepEqual(queue.json.data.items.map((item) => String(item._id)), [String(ctx.session)]);
+    assert.equal((await api("GET", "/sessions/report-review", ctx.T1)).json.data.items.length, 0, "teachers have nothing to review");
+
+    assert.equal((await api("POST", `/sessions/${ctx.session}/publish-report`, ctx.T1)).status, 403);
+    const published = await api("POST", `/sessions/${ctx.session}/publish-report`, ctx.S1);
+    assert.equal(published.status, 200, JSON.stringify(published.json));
+    assert.equal((await api("GET", "/sessions/report-review", ctx.S1)).json.data.items.length, 0);
   });
 
   test("completing the session posts one report card to the halaqa room, without private data", async () => {

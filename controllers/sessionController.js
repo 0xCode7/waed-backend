@@ -29,6 +29,7 @@ const { postToHalaqaRoom } = require("./chatController");
 const incidents = require("../utils/studentIncidents");
 const { Initiative, InitiativeEntry } = require("../models/initiativeModel");
 const audit = require("../utils/audit");
+const reportReview = require("../utils/reportReview");
 
 const { HOMEWORK_TYPES, HOMEWORK_STATUSES } = Homework;
 const editWindowDays = () => Number(process.env.TEACHER_EDIT_WINDOW_DAYS) || 7;
@@ -185,6 +186,28 @@ async function postSessionReport(session, halaqa, user, { onlyIfExists = false }
   });
 }
 
+// بعد إنهاء الجلسة: النشر في الغرفة مباشرة لو المراجعة متوقفة أو المنهي مراجع، وإلا «في انتظار المراجعة» + إبلاغ المراجعين
+async function publishOrQueue(session, halaqa, user) {
+  const settings = await reportReview.loadSettings();
+  if (session.roomReport?.status === "published" || !settings.enabled || reportReview.canPublish(user, halaqa)) {
+    await postSessionReport(session, halaqa, user);
+    await HalaqaReport.updateOne({ _id: session._id }, {
+      "roomReport.status": "published", "roomReport.publishedAt": session.roomReport?.publishedAt || new Date(),
+      "roomReport.publishedBy": session.roomReport?.publishedBy || user._id,
+    });
+    return "published";
+  }
+  await HalaqaReport.updateOne({ _id: session._id }, { "roomReport.status": "pending", "roomReport.requestedAt": new Date() });
+  const reviewers = await reportReview.reviewersFor(halaqa);
+  const day = sessionDay(session);
+  await notify(reviewers.map((reviewer) => ({
+    user: reviewer._id, type: "report_review", key: `room_report_review:${session._id}`,
+    title: `تقرير حلقة ${halaqa.name} مستني مراجعتك`, body: `جلسة ${day}: راجع التقييم والمطلوب ثم انشره في غرفة الحلقة.`,
+    link: `/dashboard/sessions/${session._id}`,
+  })));
+  return "pending";
+}
+
 // تعديل جلسة مكتملة (تقييم أو مطلوب): بطاقة الغرفة تتحدث (لا تُرسل بطاقة جديدة)
 async function refreshSessionReport(session, halaqa, user) {
   if (session.status !== "completed") return;
@@ -231,6 +254,7 @@ const serializeSession = (session, halaqa, extra = {}) => ({
   attendanceMethod: session.attendanceMethod || "bulk",
   correctionStatus: session.correctionStatus || "none",
   reviewCount: (session.reviewNotes || []).length,
+  roomReport: session.roomReport?.status || null,
   meetingLink: session.meetingLink || halaqa.meetingLink || null,
   ...extra,
 });
@@ -319,6 +343,7 @@ exports.listSessions = catchAsync(async (req, res) => {
     counts: countsFor(session._id),
     correctionStatus: session.correctionStatus || "none",
     reviewCount: (session.reviewNotes || []).length,
+    roomReport: session.roomReport?.status || null,
     lastReview: session.reviewNotes?.length ? { kind: session.reviewNotes.at(-1).kind, byName: session.reviewNotes.at(-1).byName, at: session.reviewNotes.at(-1).at } : null,
   }));
   res.json({ success: true, results: data.length, total, page, pages: Math.ceil(total / limit), data });
@@ -388,7 +413,7 @@ exports.getSession = catchAsync(async (req, res) => {
   res.json({
     success: true,
     data: {
-      session: serializeSession(session, halaqa, { counts, rosterSize: roster.filter((item) => item.inHalaqa).length, startTime: halaqa.startTime || null }),
+      session: serializeSession(session, halaqa, { counts, canPublishReport: reportReview.canPublish(req.user, halaqa), rosterSize: roster.filter((item) => item.inHalaqa).length, startTime: halaqa.startTime || null }),
       review: { correctionStatus: session.correctionStatus || "none", notes: session.reviewNotes || [] },
       scoring: { version: config.version ?? 0, provisional: Boolean(config.provisional) },
       students,
@@ -735,7 +760,7 @@ exports.updateSession = catchAsync(async (req, res) => {
     try {
       const records = await FollowUp.find({ report: session._id }).lean();
       await shareWithParents(session, halaqa, records);
-      await postSessionReport(session, halaqa, req.user);
+      await publishOrQueue(session, halaqa, req.user);
     } catch (error) {
       console.error("[session] report/share after completion failed:", error.message);
     }
@@ -773,3 +798,53 @@ exports.checkHomework = catchAsync(async (req, res) => {
 });
 
 module.exports.helpers = { editAccess, rosterFor, nextMeetingDay, continuationOf, sessionCounts, findSessionForDay };
+
+
+// ===== مراجعة تقارير الغرف قبل النشر =====
+// GET /api/sessions/report-review — التقارير المنتظرة ضمن نطاق المراجع + الإعداد
+exports.reportReviewQueue = catchAsync(async (req, res) => {
+  const settings = await reportReview.loadSettings();
+  const pending = await HalaqaReport.find({ "roomReport.status": "pending", status: "completed" })
+    .sort({ "roomReport.requestedAt": 1 }).limit(200).lean();
+  const items = [];
+  for (const session of pending) {
+    const halaqa = await canAccessHalaqa(req.user, session.halaqa);
+    if (!halaqa || !reportReview.canPublish(req.user, halaqa)) continue;
+    const counts = (await sessionCounts([session._id]))(session._id);
+    items.push({
+      _id: session._id, day: sessionDay(session), halaqa: { _id: halaqa._id, name: halaqa.name },
+      requestedAt: session.roomReport?.requestedAt || session.completedAt || null, counts,
+    });
+  }
+  res.json({ success: true, data: { items, settings, canManageSettings: req.user.role === "admin" } });
+});
+
+// PUT /api/sessions/report-review/settings { enabled } — الإدارة فقط
+exports.updateReportReviewSettings = catchAsync(async (req, res) => {
+  if (req.user.role !== "admin") throw new AppError("الإعداد للإدارة فقط", 403);
+  const before = await reportReview.loadSettings();
+  let next;
+  try { next = await reportReview.saveSettings(req.body, req.user); } catch (error) { throw new AppError(error.message, 400); }
+  await audit.record(req.user, {
+    action: "settings.report_review", entity: { type: "setting", label: "مراجعة تقارير الحلقات" },
+    summary: next.enabled ? "تفعيل مراجعة التقرير قبل النشر" : "إيقاف مراجعة التقرير قبل النشر",
+    changes: [{ field: "enabled", from: before.enabled, to: next.enabled }],
+  });
+  res.json({ success: true, data: next });
+});
+
+// POST /api/sessions/:id/publish-report — المراجع ينشر تقرير الجلسة في غرفة الحلقة
+exports.publishRoomReport = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  if (!reportReview.canPublish(req.user, halaqa)) throw new AppError("النشر للمشرف أو شؤون الطلاب أو الإدارة", 403);
+  if ((session.status || "completed") !== "completed") throw new AppError("الجلسة لسه مفتوحة. المعلم ينهيها الأول", 400);
+  await postSessionReport(session, halaqa, req.user);
+  await HalaqaReport.updateOne({ _id: session._id }, {
+    "roomReport.status": "published", "roomReport.publishedAt": new Date(), "roomReport.publishedBy": req.user._id,
+  });
+  await audit.record(req.user, {
+    action: "session.report_publish", entity: { type: "session", id: session._id, label: `${halaqa.name} — ${sessionDay(session)}` },
+    summary: `نشر تقرير حلقة ${halaqa.name} في غرفة الحلقة بعد المراجعة`,
+  });
+  res.json({ success: true, message: "تم نشر التقرير في غرفة الحلقة", data: { roomReport: "published" } });
+});

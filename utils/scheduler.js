@@ -101,6 +101,12 @@ const JOBS = [
     run: async () => runLocked("fajr-call", () => fajrCall.run({ post: require("../controllers/chatController").postToHalaqaRoom }), { ttlMs: 5 * 60 * 1000 }),
   },
   {
+    // فرسان/نجمات الشهر الماضي: ترشيحات «مسودة» يوم 1 من الشهر تنتظر اعتماد شؤون الطلاب
+    name: "monthly-knights",
+    everyMs: 30 * 60 * 1000,
+    run: async () => runLocked("monthly-knights", () => require("./monthlyKnights").runMonthly(), { ttlMs: 20 * 60 * 1000 }),
+  },
+  {
     name: "live-events",
     everyMs: 60 * 1000,
     run: async () => (liveJobs.enabled() ? runLocked("live-events", () => liveJobs.housekeeping(), { ttlMs: 5 * 60 * 1000 }) : null),
