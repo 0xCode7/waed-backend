@@ -2,7 +2,7 @@ const express = require('express');
 const auth = require('../controllers/authController'); const c = require('../controllers/educationalExpansionController'); const l = require('../controllers/listeningController');
 const r = express.Router();
 // بيانات عامة آمنة ومحددة المصدر؛ لا تعمل كوكيل ولا تكشف بيانات تعليمية.
-r.get('/audio/reciters', c.audioCatalog); r.get('/audio/track', c.audioTrack);
+r.get('/audio/reciters', c.audioCatalog); r.get('/audio/track', c.audioTrack); r.get('/audio/timings', c.audioTimings);
 r.use(auth.protect);
 // واجبات الاستماع: النطاق يُفرض داخل الـcontroller لكل دور (Phase 07a)
 r.route('/listening').get(l.listListening).post(auth.allowTo('admin','teacher','supervisor'), l.createListening);

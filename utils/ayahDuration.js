@@ -2,8 +2,9 @@
 // تُستخدم لرفض نقاط تأكيد الاستماع الأسرع من التلاوة الفعلية (مع هامش لأقصى سرعة في المشغل).
 // أي فشل (شبكة، ترويسة غير متوقعة) يعيد null فيُستخدم الحد الأدنى العام — لا يُحرم استماع حقيقي بسبب خطأ خارجي.
 const { SURAHS } = require('./quran');
+const reciters = require('./reciters');
 
-const CDN = 'https://cdn.islamic.network/quran/audio/128';
+const CDN = 'https://cdn.islamic.network/quran/audio';
 const EDITION = /^ar\.[a-z0-9._-]+$/i;
 const cache = new Map();
 const MAX_CACHE = 5000;
@@ -32,7 +33,14 @@ const globalAyah = (surah, ayah) => SURAHS.slice(0, surah - 1).reduce((n, s) => 
 
 async function ayahDurationMs(edition, surah, ayah) {
   if (!EDITION.test(String(edition))) return null;
-  const url = `${CDN}/${edition}/${globalAyah(surah, ayah)}.mp3`;
+  if (reciters.isTimed(edition)) {
+    try {
+      const { ayahs } = await reciters.timings(String(edition), surah);
+      const [start, end] = ayahs[ayah - 1];
+      return end - start;
+    } catch { return null; }
+  }
+  const url = `${CDN}/${reciters.bitrateOf(edition)}/${edition}/${globalAyah(surah, ayah)}.mp3`;
   if (cache.has(url)) return cache.get(url);
   let value = null;
   try {
