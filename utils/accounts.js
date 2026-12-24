@@ -43,6 +43,7 @@ const publicUser = (user) => ({
   mustChangePassword: user.mustChangePassword,
   passwordChangeRequired: Boolean(user.mustChangePassword && user.tempPasswordIssuedAt),
   permissions: user.permissions || [],
+  navOrder: user.navOrder || [],
   createdAt: user.createdAt,
 });
 

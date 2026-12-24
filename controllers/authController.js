@@ -127,6 +127,17 @@ exports.updateMe = catchAsync(async (req, res) => {
   res.json({ success: true, message: "تم حفظ البيانات", data: publicUser(req.user) });
 });
 
+// PUT /api/auth/me/nav-order { order: [key] } — تفضيل عرض للحساب نفسه فقط، لا يمنح أي صلاحية.
+// أسماء العناصر تعرفها الواجهة؛ هنا نتحقق من الشكل والحجم فقط.
+exports.updateNavOrder = catchAsync(async (req, res) => {
+  const order = req.body?.order;
+  const valid = Array.isArray(order) && order.length <= 60 && new Set(order).size === order.length
+    && order.every((key) => typeof key === "string" && /^[a-z0-9-]{1,40}$/.test(key));
+  if (!valid) throw new AppError("ترتيب القائمة غير صحيح", 400);
+  const user = await User.findByIdAndUpdate(req.user._id, order.length ? { $set: { navOrder: order } } : { $unset: { navOrder: 1 } }, { returnDocument: "after" });
+  res.json({ success: true, message: "تم حفظ ترتيب القائمة", data: publicUser(user) });
+});
+
 exports.refreshToken = catchAsync(async (req, res) => {
   const { refreshToken } = req.body || {};
   if (!isString(refreshToken, LIMITS.token)) throw new AppError(SESSION_EXPIRED, 401);

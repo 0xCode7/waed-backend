@@ -24,6 +24,8 @@ const userSchema = new mongoose.Schema({
   // رقم نسخة الجلسات: زيادته تُبطل كل access/refresh tokens السابقة
   tokenVersion: { type: Number, default: 0 },
   refreshToken: { type: String, select: false },
+  // ترتيب القائمة الجانبية الذي اختاره المستخدم (فارغ = الترتيب الأساسي)
+  navOrder: { type: [String], default: undefined },
   permissions: { type: [{ type: String, enum: PERMISSIONS }], default: undefined },
 }, { timestamps: true });
 
