@@ -42,12 +42,12 @@ function closeInterval(p, at, source) {
   return true;
 }
 
-// هل يُسمح لهذه الهوية بالبقاء في الغرفة؟ (المحذوف أو الحساب الموقوف يُطرد حتى لو كان توكنه ما زال صالحًا)
+// هل يُسمح لهذه الهوية بالبقاء في الغرفة؟ (المحذوف أو الحساب الموقوف أو الخارج من قائمة التجربة يُطرد حتى لو كان توكنه ما زال صالحًا)
 async function mayStay(meeting, identity) {
   if (meeting.status !== 'live') return false;
   if ((meeting.state?.removed || []).some((r) => String(r.user) === identity)) return false;
   if (!isId(identity)) return false;
-  return Boolean(await User.exists({ _id: identity, active: true }));
+  return Boolean(await User.exists({ $and: [{ _id: identity, active: true }, media.audienceFilter()] }));
 }
 
 async function onJoined(meeting, identity, at) {
