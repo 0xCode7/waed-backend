@@ -17,6 +17,9 @@ const { notify } = require('../utils/notify');
 const { pageParams } = require('../utils/paginate');
 const media = require('../utils/liveMedia');
 const events = require('../utils/liveEvents');
+const onlineHalaqas = require('../utils/onlineHalaqas');
+const { monthUsage } = require('../utils/liveUsage');
+const { enrolledStudentIds } = require('../utils/enrollment');
 const { STAFF, profileOf, relation, visibleFilter, assertCanCreate, recipientsOf, idStr, has } = require('../utils/liveAccess');
 
 const NOT_FOUND = 'الاجتماع غير موجود';
@@ -245,7 +248,7 @@ const defaultSettings = (type) => ({
 
 async function sendInvites(meeting, actor, kind) {
   if (!media.enabled()) return 0; // الميزة خاملة: لا دعوات ولا تذكير ولا إشعارات تغيير/بدء
-  let users = await recipientsOf(meeting);
+  let users = (await recipientsOf(meeting)).filter((id) => id !== idStr(actor));
   // وضع التجربة: لا إشعار لمن لا تظهر له الميزة
   if (users.length && !media.isPublic()) users = (await User.find({ _id: { $in: users }, ...media.audienceFilter() }).select('_id').lean()).map((u) => idStr(u));
   if (!users.length) return 0;
@@ -329,7 +332,7 @@ async function startMeeting(user, meeting) {
   const now = new Date();
   const next = await LiveMeeting.findOneAndUpdate({ _id: meeting._id, status: 'scheduled' }, { $set: { status: 'live', startedAt: now, startedBy: user._id, lastActivityAt: now }, $inc: { 'state.version': 1 } }, { returnDocument: 'after' });
   if (!next) return LiveMeeting.findById(meeting._id); // بدأه مدير آخر في نفس اللحظة؛ الغرفة نفسها
-  return afterStart(user, next);
+  return onlineHalaqas.attachSession(await afterStart(user, next), user);
 }
 
 async function afterStart(user, next) {
@@ -353,7 +356,7 @@ exports.startForSession = catchAsync(async (req, res) => {
   if (!session) throw new AppError('الجلسة غير موجودة', 404);
   const profile = await profileOf(req.user);
   if (!STAFF.includes(req.user.role) || (!profile.all && !profile.halaqas.includes(idStr(session.halaqa)))) throw new AppError('الجلسة غير موجودة', 404);
-  const existing = await LiveMeeting.findOne({ session: session._id, status: { $in: ['scheduled', 'live'] } });
+  const existing = await LiveMeeting.findOne({ session: session._id, status: { $in: ['scheduled', 'live'] } }) || await onlineHalaqas.adopt(session);
   if (existing) {
     const next = await startMeeting(req.user, existing);
     return res.json({ success: true, data: view(next, relation(req.user, next, profile)) });
@@ -685,7 +688,7 @@ exports.attendance = catchAsync(async (req, res) => {
   }));
   // الطلاب المتوقعون: طلاب الحلقة النشطون أو المدعوون
   const or = [];
-  if (meeting.type === 'halaqa' && meeting.halaqa) or.push({ halaqa: meeting.halaqa, active: true });
+  if (meeting.type === 'halaqa' && meeting.halaqa) or.push({ halaqa: meeting.halaqa, active: true }, { _id: { $in: await enrolledStudentIds([meeting.halaqa]) }, active: true });
   if (meeting.invitedStudents?.length) or.push({ _id: { $in: meeting.invitedStudents } });
   const students = or.length ? await Student.find({ $or: or }).select('fullName').sort('fullName').limit(300).lean() : [];
   const manual = meeting.session ? await FollowUp.find({ report: meeting.session, student: { $in: students.map((s) => s._id) } }).select('student attendance attendanceSource').lean() : [];
@@ -759,9 +762,10 @@ exports.ops = catchAsync(async (req, res) => {
   }
   // وضع التجربة: عدد المسجلين في الإعداد مقابل الحسابات النشطة المطابقة (يكشف رقمًا مكتوبًا خطأ) بلا أسماء أو أرقام
   const audience = media.isPublic() ? { mode: 'all' } : { mode: 'trial', configured: media.trialUsers().length, matched: await User.countDocuments({ active: true, ...media.audienceFilter() }) };
-  res.json({ success: true, data: { audience, meetings: { live, scheduled }, events: { pending, failed24h: failed, lastAt: last?.createdAt || null }, media: media_ } });
+  res.json({ success: true, data: { audience, meetings: { live, scheduled }, events: { pending, failed24h: failed, lastAt: last?.createdAt || null }, media: media_, usage: await monthUsage() } });
 });
 
 exports.sendInvites = sendInvites;
+exports.defaultSettings = defaultSettings;
 exports.forgetChat = (id) => { chats.delete(String(id)); wake(String(id)); };
 exports._test = { chats, waiters, grantsFor };

@@ -4,11 +4,19 @@
 const Halaqa = require('../models/halaqaModel');
 const Student = require('../models/studentModel');
 const { scopedHalaqaIds } = require('./scope');
+const Enrollment = require('../models/enrollmentModel');
+const { enrolledStudentIds } = require('./enrollment');
 
 const STAFF = ['admin', 'teacher', 'supervisor'];
 const idStr = (x) => String(x?._id || x || '');
 const has = (list, id) => (list || []).some((x) => idStr(x) === idStr(id));
 const FAMILY_TYPES = ['halaqa', 'recitation_individual', 'recitation_group'];
+
+// حلقات كل طالب: حلقته + مجموعات البرامج الملتحق بها حاليًا
+async function withHalaqas(students) {
+  const rows = students.length ? await Enrollment.find({ student: { $in: students.map((s) => s._id) }, status: 'enrolled', group: { $ne: null } }).select('student group').lean() : [];
+  return students.map((s) => ({ ...s, halaqas: [s.halaqa, ...rows.filter((r) => idStr(r.student) === idStr(s._id)).map((r) => r.group)].filter(Boolean) }));
+}
 
 // معلومات المستخدم التي تحتاجها قرارات الوصول (تُحسب مرة لكل طلب)
 async function profileOf(user) {
@@ -17,11 +25,11 @@ async function profileOf(user) {
   if (role === 'teacher' || role === 'supervisor') return { role, halaqas: ((await scopedHalaqaIds(user)) || []).map(String) };
   if (role === 'student') {
     const students = await Student.find({ userAccount: user._id, active: true }).select('_id halaqa fullName').lean();
-    return { role, students };
+    return { role, students: await withHalaqas(students) };
   }
   if (role === 'parent') {
     const students = await Student.find({ parent: user._id, active: true }).select('_id halaqa fullName').lean();
-    return { role, students };
+    return { role, students: await withHalaqas(students) };
   }
   return { role };
 }
@@ -48,11 +56,11 @@ function relation(user, meeting, profile) {
     out.label = out.label || (profile.role === 'teacher' ? 'معلم' : 'مشرف');
   }
   if (profile.role === 'student' && meeting.type !== 'staff') {
-    const mine = profile.students.filter((s) => (meeting.type === 'halaqa' && idStr(s.halaqa) === halaqa && halaqa) || has(meeting.invitedStudents, s._id));
+    const mine = profile.students.filter((s) => (meeting.type === 'halaqa' && halaqa && has(s.halaqas, halaqa)) || has(meeting.invitedStudents, s._id));
     if (mine.length || (meeting.type === 'temporary' && invited)) Object.assign(out, { view: true, join: true, students: mine.map((s) => s._id), label: 'طالب' });
   }
   if (profile.role === 'parent' && FAMILY_TYPES.includes(meeting.type) && meeting.settings?.allowParents === true) {
-    const kids = profile.students.filter((s) => (meeting.type === 'halaqa' && idStr(s.halaqa) === halaqa && halaqa) || has(meeting.invitedStudents, s._id));
+    const kids = profile.students.filter((s) => (meeting.type === 'halaqa' && halaqa && has(s.halaqas, halaqa)) || has(meeting.invitedStudents, s._id));
     if (kids.length) Object.assign(out, { view: true, join: true, students: kids.map((s) => s._id), label: `ولي أمر: ${kids.map((s) => s.fullName).join('، ')}` });
   }
   if (removed && !out.moderator) out.join = false;
@@ -75,7 +83,7 @@ function visibleFilter(user, profile) {
     ] };
   }
   const ids = profile.students.map((s) => s._id);
-  const halaqas = profile.students.map((s) => s.halaqa).filter(Boolean);
+  const halaqas = profile.students.flatMap((s) => s.halaqas);
   if (profile.role === 'student') {
     return { type: { $ne: 'staff' }, $or: [{ type: 'halaqa', halaqa: { $in: halaqas } }, { invitedStudents: { $in: ids } }, { type: 'temporary', invitedUsers: uid }] };
   }
@@ -117,7 +125,7 @@ async function recipientsOf(meeting) {
   }
   if (meeting.type !== 'staff') {
     const or = [];
-    if (meeting.type === 'halaqa' && meeting.halaqa) or.push({ halaqa: meeting.halaqa });
+    if (meeting.type === 'halaqa' && meeting.halaqa) or.push({ halaqa: meeting.halaqa }, { _id: { $in: await enrolledStudentIds([meeting.halaqa]) } });
     if (meeting.invitedStudents?.length) or.push({ _id: { $in: meeting.invitedStudents } });
     if (or.length) {
       const students = await Student.find({ $or: or, active: true }).select('userAccount parent').lean();
@@ -132,7 +140,7 @@ async function recipientsOf(meeting) {
       if (h?.supervisor) ids.add(idStr(h.supervisor));
     }
   }
-  ids.delete(idStr(meeting.host));
+  if (!meeting.autoKey) ids.delete(idStr(meeting.host)); // الموعد التلقائي لم ينشئه المعلم بنفسه، فيصله التذكير
   ids.delete('');
   return [...ids];
 }

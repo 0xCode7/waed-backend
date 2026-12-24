@@ -27,6 +27,9 @@ const meetingSchema = new Schema({
   halaqa: { type: O, ref: 'Halaqa', default: null },
   // ربط بجلسة تعليمية (HalaqaReport) — جلسة مباشرة واحدة لكل جلسة تعليمية
   session: { type: O, ref: 'HalaqaReport', default: null },
+  // موعد أُنشئ تلقائيًا لحلقة أونلاين: <الحلقة>:<اليوم>، ووقته الأصلي (لمعرفة لو المضيف عدّله)
+  autoKey: String,
+  autoStart: Date,
   invitedUsers: [{ type: O, ref: 'User' }], // طاقم أو مدعوون صريحون
   invitedStudents: [{ type: O, ref: 'Student' }], // التسميع الفردي/الجماعي
   audienceRoles: [{ type: String, enum: ['admin', 'supervisor', 'teacher'] }], // اجتماعات الطاقم: أدوار مدعوة كاملة
@@ -68,6 +71,7 @@ const meetingSchema = new Schema({
 
 meetingSchema.index({ status: 1, scheduledStart: 1 });
 meetingSchema.index({ halaqa: 1, scheduledStart: -1 });
+meetingSchema.index({ autoKey: 1 }, { unique: true, partialFilterExpression: { autoKey: { $type: 'string' } } });
 meetingSchema.index({ host: 1, scheduledStart: -1 });
 meetingSchema.index({ invitedUsers: 1 });
 meetingSchema.index({ invitedStudents: 1 });
@@ -90,6 +94,7 @@ const participationSchema = new Schema({
   disconnects: { type: Number, default: 0 },
 }, { timestamps: true });
 participationSchema.index({ meeting: 1, user: 1 }, { unique: true });
+participationSchema.index({ 'intervals.leftAt': 1 });
 
 // صندوق الأحداث الوارد: كل webhook يُحفظ أولًا (فريد بمعرفه) ثم يُعالج؛ لا يضيع حدث مع إعادة التشغيل
 const eventSchema = new Schema({

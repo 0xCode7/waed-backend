@@ -10,6 +10,7 @@ const { assertObjectId } = require("../utils/validation");
 const { halaqaFilterFor } = require("../utils/scope");
 const { effectiveDays, normalizeDays } = require("../utils/schedule");
 const audit = require("../utils/audit");
+const onlineHalaqas = require("../utils/onlineHalaqas");
 const Enrollment = require("../models/enrollmentModel");
 const { enrolledCounts, parseMeetingLink } = require("../utils/enrollment");
 
@@ -142,6 +143,7 @@ exports.createHalaqa = catchAsync(async (req, res) => {
   });
   // غرفة محادثة الحلقة تُنشأ تلقائيًا (idempotent — لا تتكرر عند إعادة الحفظ)
   await syncHalaqaRoomSafe(halaqa._id);
+  await onlineHalaqas.syncSafe(halaqa._id);
   await halaqa.populate([{ path: "teacher", select: "name phone" }, { path: "supervisor", select: "name" }]);
   res.status(201).json({ success: true, data: withComputed(halaqa.toObject()) });
 });
@@ -172,5 +174,6 @@ exports.updateHalaqa = catchAsync(async (req, res) => {
     });
   }
   await syncHalaqaRoomSafe(halaqa._id);
+  await onlineHalaqas.syncSafe(halaqa._id);
   res.json({ success: true, data: withComputed(halaqa.toObject()) });
 });
