@@ -11,6 +11,13 @@ const studentSchema = new mongoose.Schema({
   // إجمالي المحفوظ بالأجزاء (يحدّثه المعلم أو الإدارة)
   memorizedJuz: { type: Number, min: 0, max: 30, default: 0 },
   level: { type: String, trim: true },
+  // صورة الطالب (ترفعها الإدارة). مكان التخزين لا يُرسل أبدًا في الردود؛ photoVersion فقط لمعرفة وجودها وتحديث العرض
+  photo: {
+    type: { _id: false, key: String, mime: String, size: Number },
+    default: undefined,
+    select: false,
+  },
+  photoVersion: { type: Number, default: undefined },
 }, { timestamps: true });
 
 // أكثر استعلامين: طلاب الحلقة النشطون، وأبناء ولي الأمر

@@ -96,7 +96,10 @@ describe("initiatives — رجال الفجر", () => {
     ctx.mediaId = up.json.data.mediaId;
     const wrongNonce = await upload(ctx.id, { ...attempt, nonce: "x".repeat(32) }, ctx.S1, jpeg());
     assert.equal(wrongNonce.status, 403);
-    const body = { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "photo" };
+    const body = { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "photo", prayerPlace: "mosque_jamaah" };
+    // مكان الصلاة لو أُرسل يجب أن يكون من القائمة (وغيابه مقبول للواجهات القديمة)
+    const bad = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.S1, { ...body, prayerPlace: "street" });
+    assert.equal(bad.status, 400, JSON.stringify(bad.json));
     const first = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.S1, body);
     assert.equal(first.status, 201, JSON.stringify(first.json));
     assert.equal(first.json.data.status, "approved");
@@ -112,7 +115,7 @@ describe("initiatives — رجال الفجر", () => {
     const up = await upload(ctx.id, attempt, ctx.P1, jpeg());
     assert.equal(up.status, 403);
     assert.equal(up.json.code, "MEDIA_CONSENT_REQUIRED");
-    const res = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.P1, { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "declaration", declaration: true });
+    const res = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.P1, { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "declaration", prayerPlace: "mosque_jamaah", declaration: true });
     assert.equal(res.status, 201, JSON.stringify(res.json));
     // ولي أمر آخر لا يشارك عن ابن غيره
     assert.equal((await api("POST", `/initiatives/${ctx.id}/attempts`, ctx.P2, { student: String(ctx.c2._id) })).status, 404);
@@ -122,11 +125,11 @@ describe("initiatives — رجال الفجر", () => {
     at("2026-12-10T02:00:00Z");
     const attempt = (await api("POST", `/initiatives/${ctx.id}/attempts`, ctx.P2, { student: String(ctx.c3._id) })).json.data;
     at("2026-12-10T02:11:00Z");
-    const expired = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.P2, { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "declaration", declaration: true });
+    const expired = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.P2, { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "declaration", prayerPlace: "mosque_jamaah", declaration: true });
     assert.equal(expired.status, 400);
     assert.equal(expired.json.code, "ATTEMPT_EXPIRED");
     const fresh = (await api("POST", `/initiatives/${ctx.id}/attempts`, ctx.P2, { student: String(ctx.c3._id) })).json.data;
-    const ok = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.P2, { attemptId: fresh.attemptId, nonce: fresh.nonce, method: "declaration", declaration: true });
+    const ok = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.P2, { attemptId: fresh.attemptId, nonce: fresh.nonce, method: "declaration", prayerPlace: "mosque_jamaah", declaration: true });
     assert.equal(ok.status, 201);
   });
 
@@ -146,7 +149,7 @@ describe("initiatives — رجال الفجر", () => {
     at("2026-12-11T02:00:00Z");
     const attempt = (await api("POST", `/initiatives/${ctx.id}/attempts`, ctx.S1, {})).json.data;
     assert.equal((await upload(ctx.id, attempt, ctx.S1, ctx.photo, { "X-Image-Hash": "ffff0000ffff0001" })).status, 201);
-    const res = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.S1, { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "photo" });
+    const res = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.S1, { attemptId: attempt.attemptId, nonce: attempt.nonce, method: "photo", prayerPlace: "mosque_jamaah" });
     assert.equal(res.json.data.status, "flagged");
     const entry = await InitiativeEntry.findById(res.json.data.id).lean();
     assert.deepEqual(entry.flags.sort(), ["duplicate_file", "similar_image"]);
@@ -155,7 +158,7 @@ describe("initiatives — رجال الفجر", () => {
     assert.equal(await Notification.countDocuments({ user: sa._id, type: "initiative" }), 1);
     // يوسف يوم 11 بالتأكيد
     const a3 = (await api("POST", `/initiatives/${ctx.id}/attempts`, ctx.P2, { student: String(ctx.c3._id) })).json.data;
-    const r3 = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.P2, { attemptId: a3.attemptId, nonce: a3.nonce, method: "declaration", declaration: true });
+    const r3 = await api("POST", `/initiatives/${ctx.id}/entries`, ctx.P2, { attemptId: a3.attemptId, nonce: a3.nonce, method: "declaration", prayerPlace: "mosque_jamaah", declaration: true });
     ctx.c3Day2 = r3.json.data.id;
   });
 

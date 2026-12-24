@@ -1,7 +1,7 @@
 const mongoose = require("mongoose");
 
 // تقييم موحد لمقاطع الحفظ والمراجعة والتقييم العام
-const GRADES = ["excellent", "very_good", "good", "repeat"];
+const GRADES = ["excellent", "very_good", "good", "weak", "repeat"];
 
 // مقطع من القرآن: سورة ومن آية إلى آية (التحقق من حدود السورة في utils/education.js)
 const portionFields = {

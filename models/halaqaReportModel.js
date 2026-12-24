@@ -19,6 +19,13 @@ const halaqaReportSchema = new mongoose.Schema({
   // رابط اجتماع لهذه الجلسة فقط (اختياري، يتجاوز رابط المجموعة)
   meetingLink: { type: String, trim: true, maxlength: 500 },
   completedAt: { type: Date },
+  // تقرير غرفة الحلقة: pending = ينتظر مراجعة المشرف قبل النشر، published = نُشر في الغرفة
+  roomReport: {
+    status: { type: String, enum: ["pending", "published", null], default: null },
+    requestedAt: Date,
+    publishedAt: Date,
+    publishedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  },
   completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   correctionStatus: { type: String, enum: ["none", "requested", "resolved"], default: "none" },
   attendanceCompletedAt: Date,

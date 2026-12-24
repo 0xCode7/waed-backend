@@ -1,7 +1,8 @@
 const mongoose = require("mongoose");
 const { portionSchema } = require("./portionSchema");
 
-const HOMEWORK_TYPES = ["memorization", "review", "other"];
+// review = المراجعة الصغرى، far_review = المراجعة الكبرى (زي شيت «المطلوب حفظه»)
+const HOMEWORK_TYPES = ["memorization", "review", "far_review", "other"];
 const HOMEWORK_STATUSES = ["pending", "done", "partial", "not_done"];
 
 // الواجب القادم للطالب: يُسند في جلسة ويُتابع إنجازه في جلسة لاحقة

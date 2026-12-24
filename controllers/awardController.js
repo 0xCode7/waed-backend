@@ -6,6 +6,7 @@ const HalaqaReport = require("../models/halaqaReportModel");
 const FollowUp = require("../models/studentFollowUpModel");
 const Homework = require("../models/homeworkModel");
 const Student = require("../models/studentModel");
+const { today } = require("../utils/dates");
 const Setting = require("../models/settingModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
@@ -404,6 +405,9 @@ async function notifyPublished(award, student) {
       title: "مبارك! حصلت على تكريم 🏅", body: `حصلت على «${award.title}».`, link: "/dashboard",
     },
   ].filter(Boolean));
+  if (award.type === "month_knight") {
+    await require("../utils/monthlyKnights").postRoomCard(award.halaqa?._id || award.halaqa, award.period.from, award.period.to);
+  }
   require("../utils/automationEngine").emit("award.published", { award: award._id, student: student._id, halaqa: award.halaqa?._id || award.halaqa, type: award.type });
 }
 
@@ -464,6 +468,61 @@ exports.myAwards = catchAsync(async (req, res) => {
     ? await Award.find({ student: { $in: students.map((s) => s._id) }, status: "published" }).populate(POPULATE).sort("-publishedAt").limit(100)
     : [];
   res.json({ success: true, data: items.map(serializeMine) });
+});
+
+// POST /api/awards/monthly { month: "YYYY-MM", halaqa?, count? } — ترشيح فرسان/نجمات الشهر من تقييم اليوم (مسودات)
+exports.generateMonthly = catchAsync(async (req, res) => {
+  const month = String(req.body?.month || "");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new AppError("اختر الشهر", 400);
+  const count = req.body?.count === undefined ? undefined : Number(req.body.count);
+  if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > 10)) throw new AppError("عدد الفرسان من 1 إلى 10", 400);
+  const halaqaIds = req.body?.halaqa ? [assertObjectId(String(req.body.halaqa), "الحلقة غير صحيحة")] : undefined;
+  const result = await require("../utils/monthlyKnights").generate({ month, halaqaIds, count, actor: req.user });
+  await audit.record(req.user, {
+    action: "award.monthly_generate", entity: { type: "award", label: `فرسان شهر ${month}` },
+    summary: `ترشيح فرسان/نجمات شهر ${month}: ${result.created.length} ترشيح`,
+  });
+  res.json({ success: true, message: result.created.length ? `تم إنشاء ${result.created.length} ترشيح (مسودة تنتظر الاعتماد)` : "مفيش ترشيحات جديدة للشهر ده", data: result });
+});
+
+// GET /api/awards/month-overview?month=YYYY-MM&halaqa= — تقرير الإدارة الشهري لكل حلقة:
+// متوسط تقييم اليوم، مرات «فارس اليوم»، الفجر، التأخير، وهل اترشح/اتكرم فارس الشهر.
+// القوائم الجاهزة: مين ماخدش فارس ولا مرة، ومين بيتأخر بشكل متكرر.
+exports.monthOverview = catchAsync(async (req, res) => {
+  const month = String(req.query.month || "");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new AppError("اختر الشهر", 400);
+  const knights = require("../utils/monthlyKnights");
+  const monthStats = require("../utils/monthStats");
+  const { from, to } = knights.monthRange(month);
+  const filter = { active: true, program: null, ...(req.query.halaqa ? { _id: assertObjectId(String(req.query.halaqa), "الحلقة غير صحيحة") } : {}) };
+  const halaqas = await Halaqa.find(filter).select("name").sort("name").lean();
+  const stats = await monthStats.statsFor(halaqas.map((h) => h._id), from, to, { todayDay: today() });
+  const studentIds = [...stats.values()].flatMap((g) => [...g.students.keys()]);
+  const [students, awards] = await Promise.all([
+    Student.find({ _id: { $in: studentIds }, active: true }).select("fullName gender halaqa").lean(),
+    Award.find({ type: "month_knight", "period.from": from, "period.to": to, status: { $ne: "cancelled" } }).select("student status halaqa").lean(),
+  ]);
+  const byId = new Map(students.map((s) => [String(s._id), s]));
+  const awardBy = new Map(awards.map((a) => [`${a.halaqa}:${a.student}`, a.status]));
+  const data = halaqas.map((halaqa) => {
+    const group = stats.get(String(halaqa._id));
+    const rows = [...(group?.students || new Map()).entries()]
+      .filter(([id]) => byId.has(id))
+      .map(([id, summary]) => ({
+        student: { _id: id, name: byId.get(id).fullName, gender: byId.get(id).gender || null },
+        sessions: summary.sessions, attended: summary.attended, absent: summary.absent, excused: summary.excused,
+        daily: summary.daily, knights: summary.knights, fajr: summary.fajr, late: summary.late,
+        chronicLate: monthStats.chronicLate(summary),
+        monthKnight: awardBy.get(`${halaqa._id}:${id}`) || null,
+      }))
+      .sort((a, b) => (b.daily.average ?? -1) - (a.daily.average ?? -1));
+    return {
+      halaqa: { _id: halaqa._id, name: halaqa.name }, sessions: group?.sessions || 0, students: rows,
+      noKnight: rows.filter((r) => r.attended > 0 && r.knights === 0).map((r) => r.student._id),
+      chronicLate: rows.filter((r) => r.chronicLate).map((r) => r.student._id),
+    };
+  });
+  res.json({ success: true, data: { month, from, to, label: knights.monthLabel(from), halaqas: data } });
 });
 
 module.exports.helpers = { nominate, loadCriteria, lastDayOfMonth, systemAward, uniqueKeyOf };
