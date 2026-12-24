@@ -89,9 +89,27 @@ async function tryCall(fn, ...args) {
 // المصدر الوحيد لحالة «WAED Live مفعّل»: خادم الوسائط مهيأ في البيئة (LIVEKIT_URL/KEY/SECRET).
 // بدونه تبقى الميزة خاملة بالكامل (لا كتابة، لا إشعارات، لا مهام). الـdriver الوهمي في الاختبارات لا يفعّلها وحده.
 const enabled = () => configured();
+// ===== وضع التجربة =====
+// الخادم المهيأ وحده لا يُظهر الميزة لأحد: الافتراضي تجربة لحسابات LIVE_TRIAL_USERS فقط (أرقام هواتف الدخول أو معرفات الحسابات، بفواصل).
+// الفتح للجميع قرار صريح: LIVE_AUDIENCE=all. أي قيمة أخرى أو قائمة فارغة = لا أحد خارج القائمة (نسيان الإعداد لا يفتح الميزة).
+const isPublic = () => (process.env.LIVE_AUDIENCE || '').trim().toLowerCase() === 'all';
+const trialUsers = () => [...new Set((process.env.LIVE_TRIAL_USERS || '').split(',').map((s) => s.trim()).filter(Boolean))];
+const isAccountId = (s) => /^[a-f0-9]{24}$/i.test(s);
+// شرط على مجموعة المستخدمين: من تشملهم الميزة الآن
+function audienceFilter() {
+  if (isPublic()) return {};
+  const list = trialUsers();
+  return { $or: [{ phone: { $in: list } }, { _id: { $in: list.filter(isAccountId) } }] };
+}
+function enabledFor(user) {
+  if (!enabled() || !user) return false;
+  if (isPublic()) return true;
+  const id = String(user._id).toLowerCase();
+  return trialUsers().some((x) => x === user.phone || x.toLowerCase() === id);
+}
 const DISABLED_MESSAGE = 'خدمة البث المباشر (WAED Live) غير مفعّلة حاليًا على المنصة.';
-function assertEnabled() {
-  if (!enabled()) throw new AppError(DISABLED_MESSAGE, 503, 'LIVE_DISABLED');
+function assertEnabled(user) {
+  if (!enabledFor(user)) throw new AppError(DISABLED_MESSAGE, 503, 'LIVE_DISABLED');
 }
 
-module.exports = { config, configured, call, tryCall, setDriver, SOURCES, unavailable, enabled, assertEnabled, DISABLED_MESSAGE };
+module.exports = { config, configured, call, tryCall, setDriver, SOURCES, unavailable, enabled, enabledFor, isPublic, trialUsers, audienceFilter, assertEnabled, DISABLED_MESSAGE };

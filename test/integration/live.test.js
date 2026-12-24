@@ -33,7 +33,7 @@ const fake = {
   async sendData(...a) { this.rec('sendData', a); },
   async receiveWebhook(body, auth) { if (auth !== 'Bearer valid') throw new Error('invalid signature'); return JSON.parse(body); },
 };
-const LIVE_ENV = { LIVEKIT_URL: 'http://127.0.0.1:7880', LIVEKIT_API_KEY: 'test-key', LIVEKIT_API_SECRET: 'test-secret-test-secret-test-secret' };
+const LIVE_ENV = { LIVEKIT_URL: 'http://127.0.0.1:7880', LIVEKIT_API_KEY: 'test-key', LIVEKIT_API_SECRET: 'test-secret-test-secret-test-secret', LIVE_AUDIENCE: 'all' };
 const disableLive = () => { for (const k of Object.keys(LIVE_ENV)) delete process.env[k]; };
 const enableLive = () => Object.assign(process.env, LIVE_ENV);
 const called = (name) => fake.calls.filter((x) => x.name === name);
@@ -474,4 +474,59 @@ test('L13: dormant when the media server is not configured: 503 before any write
   } finally { enableLive(); }
   assert.deepEqual((await api('GET', '/live/status', c.stuT)).json.data, { enabled: true });
   assert.equal((await api('GET', '/live/meetings', c.stuT)).status, 200, 'enabled again: works as before');
+});
+
+test('L14: trial mode: hidden from everyone outside the list, no notifications to them, open to all only explicitly', async () => {
+  const status = async (t) => (await api('GET', '/live/status', t)).json.data.enabled;
+  const tokens = [c.adminT, c.supAT, c.tAT, c.tBT, c.pAT, c.stuT, c.stuBT];
+  delete process.env.LIVE_AUDIENCE;
+  try {
+    // المفاتيح وحدها (نسيان الإعداد)، أو قيمة غير معروفة = لا أحد
+    for (const audience of [undefined, 'trial', 'true']) {
+      if (audience) process.env.LIVE_AUDIENCE = audience;
+      for (const t of tokens) assert.equal(await status(t), false);
+    }
+    delete process.env.LIVE_AUDIENCE;
+    const soon = new Date(Date.now() + 10 * 60e3).toISOString();
+    const body = { title: 'تجربة البث', type: 'halaqa', halaqa: String(c.hA._id), scheduledStart: soon, settings: { allowParents: true } };
+    const count = await LiveMeeting.countDocuments();
+    const denied = await api('POST', '/live/meetings', c.tAT, body);
+    assert.equal(denied.status, 503); assert.equal(denied.json.code, 'LIVE_DISABLED');
+    assert.equal(await LiveMeeting.countDocuments(), count);
+
+    // المعلم بالهاتف (مع مسافات) والطالب بالمعرف، ورقم غير موجود
+    process.env.LIVE_TRIAL_USERS = ` 01100000902 , ${c.stu._id},01999999999,`;
+    assert.deepEqual([await status(c.tAT), await status(c.stuT)], [true, true]);
+    for (const t of [c.adminT, c.supAT, c.tBT, c.pAT, c.stuBT]) assert.equal(await status(t), false);
+    assert.equal((await api('GET', '/live/meetings', c.pAT)).status, 503);
+
+    const made = await api('POST', '/live/meetings', c.tAT, body);
+    assert.equal(made.status, 201, JSON.stringify(made.json));
+    const id = made.json.data._id; const room = `waed-${id}`;
+    await liveJobs.reminders();
+    assert.equal((await api('POST', `/live/meetings/${id}/start`, c.tAT)).status, 200);
+    await wait(200);
+    // المشرف وولي الأمر مدعوان في الوضع العام؛ هنا الطالب المسجل فقط (دعوة وتذكير وبدء)
+    const notes = await Notification.find({ key: new RegExp(`^live:${id}:`) }).lean();
+    assert.deepEqual([...new Set(notes.map((n) => String(n.user)))], [String(c.stu._id)]);
+    assert.deepEqual([...new Set(notes.map((n) => n.key.split(':')[2]))].sort(), ['invite', 'reminder', 'started']);
+
+    // الدخول للمسجل فقط
+    assert.ok((await api('POST', `/live/meetings/${id}/join`, c.stuT)).json.data.token);
+    for (const t of [c.pAT, c.supAT, c.adminT]) assert.equal((await api('POST', `/live/meetings/${id}/join`, t)).status, 503);
+    // قائمة المدعوين لا تعرض من هم خارج التجربة
+    assert.equal((await api('GET', '/live/invitees', c.tAT)).json.data.length, 0);
+    // حساب أُخرج من القائمة يُطرد عند الانضمام بتوكن سابق
+    process.env.LIVE_TRIAL_USERS = '01100000902,01999999999';
+    fake.reset();
+    await hook('participant_joined', room, String(c.stu._id)); await settle();
+    assert.deepEqual(called('removeParticipant')[0]?.args, [room, String(c.stu._id)]);
+    // الإدارة ترى أن رقمًا في القائمة لا يطابق حسابًا
+    assert.deepEqual((await api('GET', '/live/ops', c.adminT)).json.data.audience, { mode: 'trial', configured: 2, matched: 1 });
+    assert.equal((await api('POST', `/live/meetings/${id}/end`, c.tAT)).status, 200);
+
+    process.env.LIVE_AUDIENCE = 'all';
+    for (const t of tokens) assert.equal(await status(t), true);
+    assert.equal((await api('GET', '/live/ops', c.adminT)).json.data.audience.mode, 'all');
+  } finally { delete process.env.LIVE_TRIAL_USERS; enableLive(); }
 });

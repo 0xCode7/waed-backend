@@ -60,10 +60,10 @@ function wake(meetingId, userId) {
 
 // ===== حالة التفعيل =====
 // GET /api/live/status — للواجهة: إظهار الميزة أو إخفاؤها بالكامل
-exports.status = (req, res) => res.json({ success: true, data: { enabled: media.enabled() } });
-// يسبق أي قراءة أو كتابة: الميزة خاملة حتى تهيئة خادم الوسائط (503 واضح قبل أي كتابة)
+exports.status = (req, res) => res.json({ success: true, data: { enabled: media.enabledFor(req.user) } });
+// يسبق أي قراءة أو كتابة: الميزة خاملة حتى تهيئة خادم الوسائط، وفي وضع التجربة لمن هم خارج القائمة (503 واضح قبل أي كتابة)
 exports.requireEnabled = (req, res, next) => {
-  try { media.assertEnabled(); next(); } catch (e) { next(e); }
+  try { media.assertEnabled(req.user); next(); } catch (e) { next(e); }
 };
 
 // ===== تحميل وصلاحيات =====
@@ -245,7 +245,9 @@ const defaultSettings = (type) => ({
 
 async function sendInvites(meeting, actor, kind) {
   if (!media.enabled()) return 0; // الميزة خاملة: لا دعوات ولا تذكير ولا إشعارات تغيير/بدء
-  const users = await recipientsOf(meeting);
+  let users = await recipientsOf(meeting);
+  // وضع التجربة: لا إشعار لمن لا تظهر له الميزة
+  if (users.length && !media.isPublic()) users = (await User.find({ _id: { $in: users }, ...media.audienceFilter() }).select('_id').lean()).map((u) => idStr(u));
   if (!users.length) return 0;
   const when = new Intl.DateTimeFormat('ar-EG', { timeZone: meeting.timezone || 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(meeting.scheduledStart);
   const T = {
@@ -734,7 +736,7 @@ exports.webhook = async (req, res) => {
 // GET /api/live/invitees?q= — أسماء الطاقم النشط فقط لاختيار المدعوين (للطاقم؛ لا أرقام هواتف ولا طلاب)
 exports.invitees = catchAsync(async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 40) : '';
-  const filter = { active: true, role: { $in: STAFF }, _id: { $ne: req.user._id } };
+  const filter = { active: true, role: { $in: STAFF }, _id: { $ne: req.user._id }, ...media.audienceFilter() };
   if (q) filter.name = { $regex: escape(q), $options: 'i' };
   const rows = await User.find(filter).select('name role').sort('name').limit(30).lean();
   res.json({ success: true, data: rows.map((u) => ({ _id: u._id, name: u.name, role: u.role })) });
@@ -755,7 +757,9 @@ exports.ops = catchAsync(async (req, res) => {
   if (media_.configured) {
     try { const rooms = await media.call('listRooms'); media_ = { ...media_, reachable: true, rooms: rooms.length, participants: rooms.reduce((s, r) => s + (r.numParticipants || 0), 0) }; } catch { media_.reachable = false; }
   }
-  res.json({ success: true, data: { meetings: { live, scheduled }, events: { pending, failed24h: failed, lastAt: last?.createdAt || null }, media: media_ } });
+  // وضع التجربة: عدد المسجلين في الإعداد مقابل الحسابات النشطة المطابقة (يكشف رقمًا مكتوبًا خطأ) بلا أسماء أو أرقام
+  const audience = media.isPublic() ? { mode: 'all' } : { mode: 'trial', configured: media.trialUsers().length, matched: await User.countDocuments({ active: true, ...media.audienceFilter() }) };
+  res.json({ success: true, data: { audience, meetings: { live, scheduled }, events: { pending, failed24h: failed, lastAt: last?.createdAt || null }, media: media_ } });
 });
 
 exports.sendInvites = sendInvites;
