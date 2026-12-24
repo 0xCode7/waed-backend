@@ -112,6 +112,17 @@ const JOBS = [
     run: async () => (liveJobs.enabled() ? runLocked("live-events", () => liveJobs.housekeeping(), { ttlMs: 5 * 60 * 1000 }) : null),
   },
   {
+    // الحلقات الأونلاين: تجهيز مواعيد اليوم وبكرة تلقائيًا (قبل التذكيرات)
+    name: "live-online-halaqas",
+    everyMs: 5 * 60 * 1000,
+    run: async () => (liveJobs.enabled() ? runLocked("live-online-halaqas", () => require("./onlineHalaqas").sync(), { ttlMs: 5 * 60 * 1000 }) : null),
+  },
+  {
+    name: "live-usage-alert",
+    everyMs: 30 * 60 * 1000,
+    run: async () => (liveJobs.enabled() ? runLocked("live-usage-alert", () => require("./liveUsage").alertAdmins(), { ttlMs: 5 * 60 * 1000 }) : null),
+  },
+  {
     name: "live-reminders",
     everyMs: 2 * 60 * 1000,
     run: async () => (liveJobs.enabled() ? runLocked("live-reminders", () => liveJobs.reminders(), { ttlMs: 5 * 60 * 1000 }) : null),
