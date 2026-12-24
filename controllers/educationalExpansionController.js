@@ -8,10 +8,13 @@ const { canRespond, checkSubject, checkAnswers } = require('../utils/formRules')
 const { pageParams, paginate } = require('../utils/paginate');
 const { notify } = require('../utils/notify');
 const automation = require('../utils/automationEngine');
+const reciters = require('../utils/reciters');
 const object = (v) => v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 const userId = (req) => req.user._id;
 
+// catalog=2: القراء المفحوصون بتوقيت الآيات (utils/reciters). بدونها تبقى القائمة السابقة للنسخ القديمة المثبتة من الواجهة.
 exports.audioCatalog = async (req, res) => {
+  if (req.query.catalog === '2') return res.set('Cache-Control', 'public, max-age=3600').json({ success: true, data: reciters.catalog });
   const response = await fetch('https://api.alquran.cloud/v1/edition/format/audio');
   if (!response.ok) throw new AppError('تعذر تحميل قائمة القراء', 502);
   const body = await response.json();
@@ -19,10 +22,15 @@ exports.audioCatalog = async (req, res) => {
   const data = (body.data || []).filter((x) => x.language === 'ar' && x.type === 'versebyverse').filter((x) => !q || `${x.name} ${x.englishName} ${x.identifier}`.toLowerCase().includes(q)).map((x) => ({ id: x.identifier, name: x.name, englishName: x.englishName, style: /teacher|muallim/i.test(`${x.name} ${x.englishName}`) ? 'muallim' : 'murattal', riwayah: 'hafs' }));
   res.set('Cache-Control', 'private, max-age=300').json({ success: true, data });
 };
+// GET /education-v2/audio/timings?edition=ar.mp3quran.123&surah=2 — رابط السورة وبداية/نهاية كل آية بالمللي ثانية
+exports.audioTimings = async (req, res) => {
+  const data = await reciters.timings(String(req.query.edition || ''), Number(req.query.surah));
+  res.set('Cache-Control', 'public, max-age=86400').json({ success: true, data });
+};
 exports.audioTrack = async (req, res) => {
   const edition = String(req.query.edition || ''); const ayah = Number(req.query.ayah);
-  if (!/^ar\.[a-z0-9._-]+$/i.test(edition) || !Number.isInteger(ayah) || ayah < 1 || ayah > 6236) throw new AppError('بيانات المقطع غير صحيحة', 400);
-  res.json({ success: true, data: { provider: 'alquran-cloud', url: `https://cdn.islamic.network/quran/audio/128/${edition}/${ayah}.mp3`, edition, ayah } });
+  if (!/^ar\.[a-z0-9._-]+$/i.test(edition) || !Number.isInteger(ayah) || ayah < 1 || ayah > 6236 || reciters.isTimed(edition)) throw new AppError('بيانات المقطع غير صحيحة', 400);
+  res.json({ success: true, data: { provider: 'alquran-cloud', url: `https://cdn.islamic.network/quran/audio/${reciters.bitrateOf(edition)}/${edition}/${ayah}.mp3`, edition, ayah } });
 };
 
 exports.listForms = async (req, res) => res.json({ success: true, data: await FormTemplate.find(req.user.role === 'admin' ? {} : { status: 'published' }).sort('-updatedAt').lean() });
