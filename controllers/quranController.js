@@ -6,6 +6,8 @@ const { ayahCount } = require("../utils/quran");
 const crypto = require("crypto");
 const fs = require("fs/promises");
 const path = require("path");
+const zlib = require("zlib");
+const { promisify } = require("util");
 const manifest = require("../data/quran-mushaf-manifest.json");
 
 const MUSHAF_VERSION = "v1.1.1";
@@ -14,6 +16,13 @@ const MUSHAF_CACHE_LIMIT = 12;
 const mushafFiles = new Map(manifest.files.map((file) => [file.name, file]));
 const mushafCache = new Map();
 const pendingMushafFiles = new Map();
+const gzip = promisify(zlib.gzip);
+// النسخة المضغوطة لكل ملف محمّل في الذاكرة (تُحذف مع الأصل) — SVG الصفحة يصغر لحوالي الربع
+const compressed = new WeakMap();
+function gzipped(buffer) {
+  if (!compressed.has(buffer)) compressed.set(buffer, gzip(buffer));
+  return compressed.get(buffer);
+}
 const MUSHAF_DISK_DIR = process.env.QURAN_MUSHAF_CACHE_DIR || path.join(process.cwd(), "storage", "quran-mushaf-v1.1.1");
 
 const digest = (buffer) => crypto.createHash("sha256").update(buffer).digest("hex");
@@ -86,6 +95,11 @@ exports.getMushafPage = catchAsync(async (req, res) => {
     "Cross-Origin-Resource-Policy": "cross-origin",
     "X-Quran-Source": "KFGQPC-Madinah-Hafs",
   });
+  res.vary("Accept-Encoding");
+  if (req.acceptsEncodings("gzip", "identity") === "gzip") {
+    res.set("Content-Encoding", "gzip");
+    return res.send(await gzipped(buffer));
+  }
   res.send(buffer);
 });
 

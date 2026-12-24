@@ -15,12 +15,14 @@ const AppError = require('../utils/appError');
 const audit = require('../utils/audit');
 const { notify } = require('../utils/notify');
 const { pageParams } = require('../utils/paginate');
+const { today, addDays, dayOf, assertDay } = require('../utils/dates');
+const { dateAtLocalTime } = require('../utils/dailyEvaluation');
 const media = require('../utils/liveMedia');
 const events = require('../utils/liveEvents');
 const onlineHalaqas = require('../utils/onlineHalaqas');
 const { monthUsage } = require('../utils/liveUsage');
 const { enrolledStudentIds } = require('../utils/enrollment');
-const { STAFF, profileOf, relation, visibleFilter, assertCanCreate, recipientsOf, idStr, has } = require('../utils/liveAccess');
+const { STAFF, profileOf, relation, visibleFilter, assertCanCreate, recipientsOf, observersOf, idStr, has } = require('../utils/liveAccess');
 
 const NOT_FOUND = 'الاجتماع غير موجود';
 const isRemoved = (meeting, uid) => (meeting.state?.removed || []).some((r) => String(r.user) === String(uid));
@@ -138,7 +140,7 @@ function view(m, rel, { detail = false } = {}) {
 }
 const populateMeeting = (q) => q.populate('host', 'name').populate('halaqa', 'name');
 
-// GET /api/live/meetings?tab=upcoming|live|history&q=&type=&halaqa=&page=
+// GET /api/live/meetings?tab=upcoming|live|history&q=&type=&halaqa=&page=&day=YYYY-MM-DD&days=1 (days: عدد المواعيد لكل يوم في الأسبوعين القادمين)
 exports.listMeetings = catchAsync(async (req, res) => {
   const profile = await profileOf(req.user);
   const scope = visibleFilter(req.user, profile);
@@ -151,6 +153,10 @@ exports.listMeetings = catchAsync(async (req, res) => {
   if (tab === 'history') parts.push({ $or: [{ status: { $in: ['ended', 'cancelled'] } }, { status: 'scheduled', scheduledStart: { $lt: grace } }] });
   if (MEETING_TYPES.includes(req.query.type)) parts.push({ type: req.query.type });
   if (isId(req.query.halaqa)) parts.push({ halaqa: req.query.halaqa });
+  if (req.query.day !== undefined) {
+    const day = assertDay(req.query.day);
+    parts.push({ scheduledStart: { $gte: dateAtLocalTime(day, '00:00'), $lt: dateAtLocalTime(addDays(day, 1), '00:00') } });
+  }
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
   if (q) parts.push({ title: { $regex: escape(q), $options: 'i' } });
   const filter = { $and: parts };
@@ -161,11 +167,20 @@ exports.listMeetings = catchAsync(async (req, res) => {
     LiveMeeting.countDocuments(filter),
     LiveMeeting.countDocuments({ $and: [scope, { status: 'live' }] }),
   ]);
+  let days;
+  if (req.query.days === '1') {
+    const first = today();
+    const span = { scheduledStart: { $gte: dateAtLocalTime(first, '00:00'), $lt: dateAtLocalTime(addDays(first, 14), '00:00') } };
+    days = {};
+    for (const m of await LiveMeeting.find({ $and: [scope, { status: 'scheduled' }, span] }).select('scheduledStart').limit(1000).lean()) {
+      const key = dayOf(m.scheduledStart); days[key] = (days[key] || 0) + 1;
+    }
+  }
   res.json({
     success: true,
     data: rows.map((m) => view(m, relation(req.user, m, profile))),
     pagination: { page, limit: size, total, pages: Math.max(1, Math.ceil(total / size)) },
-    meta: { liveCount, canCreate: STAFF.includes(req.user.role), mediaConfigured: media.enabled() },
+    meta: { liveCount, canCreate: STAFF.includes(req.user.role), mediaConfigured: media.enabled(), ...(days ? { days } : {}) },
   });
 });
 
@@ -246,13 +261,20 @@ const defaultSettings = (type) => ({
   chat: true, speakingMode: type === 'halaqa' || type === 'recitation_group' ? 'restricted' : 'open', maxParticipants: 60,
 });
 
+// وضع التجربة: لا إشعار لمن لا تظهر له الميزة
+async function inAudience(users) {
+  if (!users.length || media.isPublic()) return users;
+  return (await User.find({ _id: { $in: users }, ...media.audienceFilter() }).select('_id').lean()).map((u) => idStr(u));
+}
+const whenText = (meeting) => new Intl.DateTimeFormat('ar-EG', { timeZone: meeting.timezone || 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(meeting.scheduledStart);
+
+// المدعوون يصلهم الإشعار بصيغة الدعوة، والإدارة ومشرف الحلقة بصيغة المتابعة (إشعار واحد لكل شخص، ولا يصل لمن قام بالفعل نفسه)
 async function sendInvites(meeting, actor, kind) {
   if (!media.enabled()) return 0; // الميزة خاملة: لا دعوات ولا تذكير ولا إشعارات تغيير/بدء
-  let users = (await recipientsOf(meeting)).filter((id) => id !== idStr(actor));
-  // وضع التجربة: لا إشعار لمن لا تظهر له الميزة
-  if (users.length && !media.isPublic()) users = (await User.find({ _id: { $in: users }, ...media.audienceFilter() }).select('_id').lean()).map((u) => idStr(u));
-  if (!users.length) return 0;
-  const when = new Intl.DateTimeFormat('ar-EG', { timeZone: meeting.timezone || 'Africa/Cairo', dateStyle: 'medium', timeStyle: 'short' }).format(meeting.scheduledStart);
+  const skipActor = (id) => id !== idStr(actor);
+  const users = await inAudience((await recipientsOf(meeting)).filter(skipActor));
+  const when = whenText(meeting);
+  const by = actor?.name ? ` — بواسطة ${actor.name}` : '';
   const T = {
     invite: ['دعوة إلى اجتماع مباشر', `${meeting.title} — ${when}`],
     change: ['تغيير موعد اجتماع', `${meeting.title} — الموعد الجديد: ${when}`],
@@ -260,8 +282,39 @@ async function sendInvites(meeting, actor, kind) {
     started: ['بدأ الاجتماع المباشر الآن', meeting.title],
     reminder: ['اجتماع يبدأ قريبًا', `${meeting.title} — ${when}`],
   }[kind];
+  const W = {
+    invite: ['اجتماع مباشر جديد', `${meeting.title} — ${when}${by}`],
+    change: ['تغيير موعد اجتماع', `${meeting.title} — الموعد الجديد: ${when}${by}`],
+    cancel: ['إلغاء اجتماع', `أُلغي: ${meeting.title} — ${when}${by}`],
+    started: ['بدأ بث مباشر', `${meeting.title}${by}`],
+  }[kind]; // التذكير للمدعوين فقط
+  const watchers = W ? await inAudience((await observersOf(meeting)).filter((id) => skipActor(id) && !users.includes(id))) : [];
   const stamp = kind === 'change' || kind === 'reminder' ? meeting.scheduledStart.getTime() : kind === 'started' ? meeting.startedAt?.getTime() : '';
-  return notify(users.map((user) => ({ user, type: 'live', key: `live:${meeting._id}:${kind}:${stamp}`, title: T[0], body: T[1], link: `/dashboard/live/${meeting._id}` })));
+  const entry = ([title, body]) => (user) => ({ user, type: 'live', key: `live:${meeting._id}:${kind}:${stamp}`, title, body, link: `/dashboard/live/${meeting._id}` });
+  const entries = [...users.map(entry(T)), ...watchers.map(entry(W || T))];
+  return entries.length ? notify(entries) : 0;
+}
+
+const END_TEXT = { host: '', empty: ' (خرج الجميع)', expired: ' (تجاوز موعده)', stale: ' (بلا نشاط)', media: ' (توقف خادم البث)' };
+// kind: ended = ملخص بعد الانتهاء، late = مر الموعد بعشر دقائق ولم يبدأ (يصل للمضيف أيضًا)
+async function notifyObservers(meeting, kind, actor = null) {
+  if (!media.enabled()) return 0;
+  const ids = new Set(await observersOf(meeting));
+  let title; let body; let stamp;
+  if (kind === 'ended') {
+    const attended = await LiveParticipation.countDocuments({ meeting: meeting._id, moderator: { $ne: true } });
+    const minutes = Math.max(1, Math.round((meeting.endedAt - (meeting.startedAt || meeting.scheduledStart)) / 60000));
+    title = 'انتهى البث المباشر';
+    body = `${meeting.title} — المدة ${minutes} دقيقة، ودخل ${attended} من المدعوين${END_TEXT[meeting.endReason] || ''}`;
+    stamp = '';
+  } else {
+    ids.add(idStr(meeting.host));
+    title = 'اجتماع لم يبدأ في موعده';
+    body = `${meeting.title} — كان موعده ${whenText(meeting)}`;
+    stamp = meeting.scheduledStart.getTime();
+  }
+  const users = await inAudience([...ids].filter((id) => id && id !== idStr(actor)));
+  return users.length ? notify(users.map((user) => ({ user, type: 'live', key: `live:${meeting._id}:${kind}:${stamp}`, title, body, link: `/dashboard/live/${meeting._id}` }))) : 0;
 }
 
 // POST /api/live/meetings { title, type, scheduledStart, durationMin, halaqa, invitedStudents, invitedUsers, cohosts, audienceRoles, settings, repeatWeeks }
@@ -402,6 +455,7 @@ exports.end = catchAsync(async (req, res) => {
   wake(String(next._id));
   events.kick(); // يغلق فترات الحضور المفتوحة تحت قفل الأحداث
   await audit.record(req.user, { action: 'live.end', entity: { type: 'live_meeting', id: next._id, label: next.title }, summary: 'إنهاء اجتماع مباشر' });
+  notifyObservers(next, 'ended', req.user).catch(() => {});
   res.json({ success: true, message: 'انتهى الاجتماع', data: view(next, rel) });
 });
 
@@ -766,6 +820,7 @@ exports.ops = catchAsync(async (req, res) => {
 });
 
 exports.sendInvites = sendInvites;
+exports.notifyObservers = notifyObservers;
 exports.defaultSettings = defaultSettings;
 exports.forgetChat = (id) => { chats.delete(String(id)); wake(String(id)); };
 exports._test = { chats, waiters, grantsFor };

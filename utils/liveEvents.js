@@ -84,8 +84,9 @@ async function handleOne(ev) {
   if (ev.event === 'participant_connection_aborted') return onLeft(meeting, ev.identity, ev.occurredAt, true);
   if (ev.event === 'room_finished' && meeting.status === 'live') {
     // الغرفة أُغلقت على خادم الوسائط (فراغ بعد المهلة) ← ننهي الاجتماع ونغلق الفترات
-    await LiveMeeting.updateOne({ _id: meeting._id, status: 'live' }, { $set: { status: 'ended', endedAt: ev.occurredAt, endReason: 'empty' } });
+    const next = await LiveMeeting.findOneAndUpdate({ _id: meeting._id, status: 'live' }, { $set: { status: 'ended', endedAt: ev.occurredAt, endReason: 'empty' } }, { returnDocument: 'after' });
     await closeAllFor(meeting._id, ev.occurredAt, 'end');
+    if (next) require('../controllers/liveController').notifyObservers(next, 'ended').catch(() => {});
     return 'ended';
   }
   return 'noop';

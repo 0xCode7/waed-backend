@@ -20,6 +20,7 @@ const CATEGORY = {
   announcement: ["إعلانات المركز", "إعلان جديد من المركز."],
   account: ["حسابك", "تحديث في حسابك."],
   program: ["البرامج", "تحديث في البرامج."],
+  live: ["البث المباشر", "تحديث في الاجتماعات المباشرة."],
 };
 const ROOM_WORD = { halaqa: "غرفة", admin_teachers: "غرفة", admin_supervisors: "غرفة", custom: "مجموعة" };
 
@@ -50,6 +51,8 @@ function payloadFor(entry, { preview = false, badge } = {}) {
     const where = meta.place ? ` في ${ROOM_WORD[meta.room] || "غرفة"} ${meta.place}` : "";
     const action = meta.place ? `أرسل رسالة جديدة${where}.` : "أرسل لك رسالة خاصة.";
     body = preview && meta.preview ? `${meta.sender}${meta.place ? ` · ${meta.place}` : ""}\n${clip(meta.preview, 120)}` : `${meta.sender}\n${action}`;
+  } else if (entry.type === "live" && !preview) {
+    body = clip(entry.title, 120) || generic; // عناوين إشعارات البث عبارات ثابتة بلا أسماء
   } else {
     body = preview ? clip([entry.title, entry.body].filter(Boolean).join("\n"), 180) : generic;
   }
