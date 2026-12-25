@@ -31,6 +31,8 @@ const initiativeSchema = new mongoose.Schema({
     closesAt: { type: String, match: TIME, default: "06:00" },
   },
   methods: { type: [{ type: String, enum: METHODS }], default: METHODS },
+  // مفتوحة لأي زائر من الموقع العام بدون حساب (بعد نشرها في محتوى الموقع)
+  publicJoin: { type: Boolean, default: false },
   allowParentProxy: { type: Boolean, default: true },
   requireConsent: { type: Boolean, default: true },
   // المشاركة السليمة غير المشكوك فيها تُعتمد تلقائيًا (ويبقى للمراجع رفضها)
