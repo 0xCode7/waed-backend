@@ -19,6 +19,8 @@ const halaqaSchema = new mongoose.Schema({
   deliveryMode: { type: String, enum: ["in_person", "online", "hybrid"], default: "in_person" },
   // رابط اجتماع خارجي (Zoom/Meet...) — يظهر فقط للمصرح لهم. لا تُحفظ بيانات دخول.
   meetingLink: { type: String, trim: true, maxlength: 500 },
+  // أقل مجموع (من 50) علشان الطالب يتقترح فارس الحلقة؛ فاضي = أي مجموع
+  knightMinScore: { type: Number, min: 1, max: 50, default: null },
   capacity: { type: Number, min: 1, max: 1000 },
 }, { timestamps: true });
 

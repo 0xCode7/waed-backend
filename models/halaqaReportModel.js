@@ -26,6 +26,13 @@ const halaqaReportSchema = new mongoose.Schema({
     publishedAt: Date,
     publishedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   },
+  // فارس الحلقة: confirmed = المعلم اختار (students)، skipped = مفيش فارس النهارده
+  knight: {
+    status: { type: String, enum: ["confirmed", "skipped", null], default: null },
+    students: [{ type: mongoose.Schema.Types.ObjectId, ref: "Student" }],
+    decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    decidedAt: Date,
+  },
   completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   correctionStatus: { type: String, enum: ["none", "requested", "resolved"], default: "none" },
   attendanceCompletedAt: Date,

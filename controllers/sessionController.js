@@ -30,6 +30,8 @@ const incidents = require("../utils/studentIncidents");
 const { Initiative, InitiativeEntry } = require("../models/initiativeModel");
 const audit = require("../utils/audit");
 const reportReview = require("../utils/reportReview");
+const knights = require("../utils/halaqaKnight");
+const Halaqa = require("../models/halaqaModel");
 
 const { HOMEWORK_TYPES, HOMEWORK_STATUSES } = Homework;
 const editWindowDays = () => Number(process.env.TEACHER_EDIT_WINDOW_DAYS) || 7;
@@ -184,6 +186,42 @@ async function postSessionReport(session, halaqa, user, { onlyIfExists = false }
     halaqaId: halaqa._id, sender: user, kind: "session_report",
     text: sessionReport.reportText(report), payload: report, key: `session-report-${session._id}`, onlyIfExists,
   });
+  await postKnightCard(session, halaqa, user, { onlyIfExists });
+}
+
+// بطاقة «فارس/فرسان الحلقة» في الغرفة: بس لما المعلم يأكد الاختيار
+async function postKnightCard(session, halaqa, user, { onlyIfExists = false } = {}) {
+  if (session.knight?.status !== "confirmed" || !session.knight.students?.length) return;
+  const students = await Student.find({ _id: { $in: session.knight.students } }).select("fullName gender photoVersion").lean();
+  if (!students.length) return;
+  const girls = students.filter((st) => st.gender === "female").length > students.length / 2;
+  const plural = students.length > 1;
+  const title = girls ? (plural ? "نجمات الحلقة" : "نجمة الحلقة") : (plural ? "فرسان الحلقة" : "فارس الحلقة");
+  const day = sessionDay(session);
+  await postToHalaqaRoom({
+    halaqaId: halaqa._id, sender: user, kind: "halaqa_knights",
+    text: `🏆 ${title} — حلقة ${halaqa.name} · ${day}`,
+    payload: {
+      session: String(session._id), halaqa: halaqa.name, day, girls, title,
+      students: students.map((st) => ({ id: String(st._id), name: st.fullName, photoVersion: st.photoVersion || null })),
+    },
+    key: `halaqa-knights-${session._id}`, onlyIfExists,
+  });
+}
+
+// اقتراح الفارس + اختيار المعلم، للعرض في صفحة الجلسة
+function knightView(session, halaqa, students) {
+  const rows = students.filter((row) => row.record).map((row) => ({
+    student: String(row.student._id), attendance: row.record.attendance, total: row.daily?.total ?? null,
+  }));
+  return {
+    minScore: halaqa.knightMinScore ?? null,
+    max: knights.MAX_TOTAL,
+    limit: knights.MAX_KNIGHTS,
+    suggested: knights.suggestKnights(rows, halaqa.knightMinScore),
+    status: session.knight?.status || null,
+    selected: (session.knight?.students || []).map(String),
+  };
 }
 
 // بعد إنهاء الجلسة: النشر في الغرفة مباشرة لو المراجعة متوقفة أو المنهي مراجع، وإلا «في انتظار المراجعة» + إبلاغ المراجعين
@@ -420,6 +458,7 @@ exports.getSession = catchAsync(async (req, res) => {
       canEdit: access.canEdit,
       readOnlyReason: access.canEdit ? null : access.reason,
       defaultDueDay: nextMeetingDay(halaqa, day),
+      knight: { ...knightView(session, halaqa, students), canDecide: access.canEdit || reportReview.canPublish(req.user, halaqa), canSetMin: canSetKnightMin(req.user, halaqa) },
     },
   });
 });
@@ -847,4 +886,50 @@ exports.publishRoomReport = catchAsync(async (req, res) => {
     summary: `نشر تقرير حلقة ${halaqa.name} في غرفة الحلقة بعد المراجعة`,
   });
   res.json({ success: true, message: "تم نشر التقرير في غرفة الحلقة", data: { roomReport: "published" } });
+});
+
+
+// ===== فارس الحلقة =====
+const canSetKnightMin = (user, halaqa) => user.role === "admin" || (user.role === "teacher" && String(halaqa.teacher) === String(user._id));
+
+// PUT /api/sessions/:id/knight { students: [id] } | { skip: true } | { minScore }
+// المعلم (أو المراجع) يأكد الفارس أو يغيّره أو يقول «مفيش النهارده». minScore بيتحفظ إعداد للحلقة كلها.
+exports.decideKnight = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  const changes = {};
+  if (req.body.minScore !== undefined) {
+    if (!canSetKnightMin(req.user, halaqa)) throw new AppError("إعداد فارس الحلقة لمعلم الحلقة أو الإدارة", 403);
+    let minScore;
+    try { minScore = knights.parseMinScore(req.body.minScore); } catch (error) { throw new AppError(error.message, 400); }
+    await Halaqa.updateOne({ _id: halaqa._id }, { knightMinScore: minScore });
+    halaqa.knightMinScore = minScore;
+    changes.minScore = minScore;
+  }
+  if (req.body.students !== undefined || req.body.skip) {
+    if (!editAccess(req.user, session, halaqa).canEdit && !reportReview.canPublish(req.user, halaqa)) {
+      throw new AppError("اختيار الفارس لمعلم الجلسة أو المشرف", 403);
+    }
+    if (req.body.skip) {
+      session.knight = { status: "skipped", students: [], decidedBy: req.user._id, decidedAt: new Date() };
+    } else {
+      if (!Array.isArray(req.body.students) || !req.body.students.length) throw new AppError("اختار طالب واحد على الأقل", 400);
+      if (req.body.students.length > knights.MAX_KNIGHTS) throw new AppError(`أقصى عدد ${knights.MAX_KNIGHTS} طلاب`, 400);
+      const ids = [...new Set(req.body.students.map((id) => assertObjectId(id, "الطالب غير صحيح")))];
+      const attended = await FollowUp.countDocuments({ report: session._id, student: { $in: ids }, attendance: { $in: ATTENDED } });
+      if (attended !== ids.length) throw new AppError("الفارس لازم يكون من الحاضرين في الجلسة", 400);
+      session.knight = { status: "confirmed", students: ids, decidedBy: req.user._id, decidedAt: new Date() };
+    }
+    await HalaqaReport.updateOne({ _id: session._id }, { knight: session.knight });
+    changes.knight = session.knight.status;
+    // لو التقرير نزل الغرفة خلاص، الكارت ينزل (أو يتحدث) دلوقتي؛ وإلا ينزل مع التقرير
+    if (session.status === "completed" && session.roomReport?.status === "published") {
+      try { await postKnightCard(session, halaqa, req.user); } catch (error) { console.error("[knight] room card failed:", error.message); }
+    }
+  }
+  if (!Object.keys(changes).length) throw new AppError("مفيش حاجة تتحفظ", 400);
+  res.json({
+    success: true,
+    message: changes.knight === "confirmed" ? "تم اعتماد فارس الحلقة" : changes.knight === "skipped" ? "تمام، مفيش فارس للجلسة دي" : "تم حفظ إعداد فارس الحلقة",
+    data: { minScore: halaqa.knightMinScore ?? null, status: session.knight?.status || null, selected: (session.knight?.students || []).map(String) },
+  });
 });
