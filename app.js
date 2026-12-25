@@ -90,6 +90,8 @@ app.use("/api/live", liveRoutes);
 // إعدادات وحالة المهام التشغيلية (الإدارة)
 app.get("/api/admin/ops/reminders", authController.protect, authController.allowTo("admin"), ops.getReminders);
 app.put("/api/admin/ops/reminders", authController.protect, authController.allowTo("admin"), ops.updateReminders);
+app.get("/api/admin/ops/auto-reminders", authController.protect, authController.allowTo("admin"), ops.getAutoReminders);
+app.put("/api/admin/ops/auto-reminders/:kind", authController.protect, authController.allowTo("admin"), ops.updateAutoReminders);
 app.get("/api/admin/ops/jobs", authController.protect, authController.allowTo("admin"), ops.getJobs);
 app.use(notFound);
 app.use(globalError);

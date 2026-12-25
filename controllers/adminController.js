@@ -140,6 +140,9 @@ async function operationsOverview(halaqas, countMap) {
     return sum + (education.missingDays(h, days, addDays(todayDay, -7), addDays(todayDay, -1))?.length || 0);
   }, 0);
   const absentees = await education.frequentAbsentees(monthSessions.map((item) => item._id));
+  // حلقات نشطة عمرها ما سجلت جلسة على المنصة (المعلم لسه بيستخدم الجروب)
+  const everRecorded = new Set((await HalaqaReport.distinct("halaqa", { halaqa: { $in: ids } })).map(String));
+  const neverRecorded = halaqas.filter((h) => !everRecorded.has(String(h._id)));
 
   const { OVERDUE_HOURS, overdueCutoff, WAITING_STATUSES } = require("./requestController").helpers;
   const [newRequests, overdueRequests] = await Promise.all([
@@ -154,6 +157,7 @@ async function operationsOverview(halaqas, countMap) {
   add("unassigned", unassigned, "طلاب غير موزعين", `${unassigned} طالب نشط بدون حلقة`, "/dashboard/admin/students?halaqa=none", "warning");
   add("unfinished", unfinished.length, "جلسات لم تُستكمل", `${unfinished.length} جلسة مفتوحة من أيام سابقة`, `/dashboard/sessions/${unfinished[0]?._id}`, "warning");
   add("missing", missing, "جلسات لم تُسجّل", `${missing} يوم مجدول بدون جلسة خلال آخر 7 أيام`, "/dashboard/reports?kind=admin", "warning");
+  add("neverRecorded", neverRecorded.length, "حلقات لسه ماسجلتش ولا جلسة", neverRecorded.map((h) => h.name).slice(0, 4).join("، ") + (neverRecorded.length > 4 ? ` و${neverRecorded.length - 4} غيرهم` : ""), `/dashboard/admin/circles/${neverRecorded[0]?._id}`, "danger");
   add("absences", absentees.length, "طلاب يتكرر غيابهم", `${absentees.length} طالب غاب بدون عذر ${education.FREQUENT_ABSENCE_MIN} مرات أو أكثر خلال 30 يومًا`, "/dashboard/reports?kind=admin", "danger");
   add("inactiveTeacher", inactiveTeacherHalaqas.length, "حلقات معلمها متوقف", inactiveTeacherHalaqas.map((h) => h.name).slice(0, 3).join("، "), `/dashboard/admin/circles/${inactiveTeacherHalaqas[0]?._id}`, "danger");
   add("idleTeachers", idleTeachers, "معلمون بدون حلقات", `${idleTeachers} معلم نشط بدون حلقة نشطة`, "/dashboard/admin/teachers?withoutHalaqas=true", "info");

@@ -3,6 +3,7 @@
 const JobRun = require("../models/jobRunModel");
 const { runLocked } = require("./jobs");
 const reminders = require("./reminders");
+const autoReminders = require("./autoReminders");
 const scanner = require("./attachmentScan");
 const cleanup = require("./uploadCleanup");
 const initiativeMedia = require("./initiativeMedia");
@@ -99,6 +100,29 @@ const JOBS = [
     name: "fajr-call",
     everyMs: 60 * 1000,
     run: async () => runLocked("fajr-call", () => fajrCall.run({ post: require("../controllers/chatController").postToHalaqaRoom }), { ttlMs: 5 * 60 * 1000 }),
+  },
+  {
+    // تذكير المعلم بتسجيل الجلسة بعد موعد الحلقة + تنبيه المشرف تاني يوم (utils/autoReminders)
+    name: "session-reminders",
+    everyMs: 10 * 60 * 1000,
+    run: async () => {
+      const settings = await autoReminders.getSettings("session");
+      if (!settings.enabled) return null;
+      return runLocked("session-reminders", () => autoReminders.runSessionReminders(settings), { ttlMs: 8 * 60 * 1000 });
+    },
+  },
+  {
+    // تذكير الاشتراك المتأخر لأولياء الأمور: مرة يوميًا بعد الساعة المحددة (مقفول افتراضيًا)
+    name: "fee-reminders",
+    everyMs: 30 * 60 * 1000,
+    run: async () => {
+      const settings = await autoReminders.getSettings("fees");
+      const day = today();
+      if (!settings.enabled || reminders.centerHour() < settings.hour) return null;
+      const state = await dailyDue("fee-reminders", day);
+      if (!state.due) return null;
+      return runLocked("fee-reminders", () => autoReminders.runFeeReminders(settings), { day, attempt: state.attempt, ttlMs: 20 * 60 * 1000 });
+    },
   },
   {
     // فرسان/نجمات الشهر الماضي: ترشيحات «مسودة» يوم 1 من الشهر تنتظر اعتماد شؤون الطلاب
