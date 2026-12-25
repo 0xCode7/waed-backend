@@ -15,6 +15,7 @@ const { toParentFollowUp } = require("../utils/parentView");
 const { scopedHalaqaIds } = require("../utils/scope");
 const { enrolledStudentIds } = require("../utils/enrollment");
 const { studentRecords, staffRecord } = require("./educationController");
+const { buildMemorizationMap } = require("../utils/memorizationMap");
 
 const STUDENT_FIELDS = ["fullName", "age", "gender", "halaqa", "active", "memorizedJuz", "level"];
 
@@ -282,5 +283,16 @@ exports.getStudentFollowUps = catchAsync(async (req, res) => {
     }))
     : items.map(staffRecord);
   res.json({ success: true, results: data.length, total, page, pages: Math.ceil(total / limit), data });
+});
+// GET /api/students/:id/memorization-map — خريطة الحفظ (السور والأجزاء) من سجل الحفظ
+// ولي الأمر: من الجلسات المكتملة بس (زي سجل المتابعة)
+exports.getMemorizationMap = catchAsync(async (req, res) => {
+  const student = await Student.findOne({ ...(await studentQueryFor(req.user)), _id: assertObjectId(req.params.id) }).select("fullName memorizedJuz").lean();
+  if (!student) throw new AppError("الطالب غير موجود أو ليس لديك صلاحية", 404);
+  const { items } = await studentRecords(student._id, { onlyCompleted: req.user.role === "parent", limit: 5000 });
+  const map = buildMemorizationMap(items.map((item) => ({
+    day: item.session?.day, memorization: item.memorization, review: item.review, farReview: item.farReview,
+  })));
+  res.json({ success: true, data: { student: { id: String(student._id), fullName: student.fullName, memorizedJuz: student.memorizedJuz || 0 }, ...map } });
 });
 exports._studentQueryFor = studentQueryFor;
