@@ -92,7 +92,7 @@ exports.join = catchAsync(async (req, res) => {
 exports.checkin = catchAsync(async (req, res) => {
   const { initiative, item } = await openInitiative(req.params.id);
   const guest = await guestOf(initiative, tokenIn(req));
-  if (!guest) throw new AppError("سجّل مشاركتك في المبادرة أولًا", 401, "GUEST_REQUIRED");
+  if (!guest) throw new AppError("سجّل مشاركتك في المبادرة أولًا", 403, "GUEST_REQUIRED");
   if (overLimit(`guest:day:${guest._id}`, 30, 60 * 60 * 1000)) throw new AppError("محاولات كثيرة. انتظر قليلًا", 429);
   const state = L.windowState(initiative, clock.now());
   if (!state.open) {

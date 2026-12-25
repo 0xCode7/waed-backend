@@ -131,7 +131,7 @@ test("مبادرة مفتوحة: انضمام وتسجيل يومي بدون ح�
   assert.deepEqual(pub.json.data.initiatives.map((i) => i.openToAll), [true, false]);
   assert.equal((await api("GET", `/site/initiatives/${ctx.closed._id}`)).status, 404);
   assert.equal((await api("POST", `${base}/join`, null, { name: "أ" })).status, 400);
-  assert.equal((await api("POST", `${base}/checkin`, null, {})).status, 401);
+  assert.equal((await api("POST", `${base}/checkin`, null, {})).status, 403);
   const joined = await api("POST", `${base}/join`, null, { name: "زائر تجريبي", phone: "01055550033" });
   assert.equal(joined.status, 201, JSON.stringify(joined.json));
   const head = { "x-participant-token": joined.json.data.token };
