@@ -58,6 +58,8 @@ const siteContentSchema = new Schema({
       published: { type: Boolean, default: false },
     }],
   },
+  // «واعد بالأرقام»: أرقام مجمّعة من المنصة (من غير أي أسماء)، مخفية لحد ما الإدارة تفعّلها
+  stats: { visible: { type: Boolean, default: false } },
   faq: {
     visible: { type: Boolean, default: false },
     items: [{ _id: false, q: text(200), a: text(1000) }],
