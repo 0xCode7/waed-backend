@@ -14,6 +14,14 @@ const daily = require("./dailyEvaluation");
 const LATEST_MINUTES = 180;
 const keyFor = (sessionId) => `first-attendees-${sessionId}`;
 
+// ميعاد الوصول بتوقيت الحلقة للعرض على الكارت (مثال: 2:41 م)
+function clockLabel(date) {
+  const minutes = daily.localMinutes(date);
+  if (minutes === null || minutes === undefined) return null;
+  const h24 = Math.floor(minutes / 60) % 24, m = minutes % 60, h12 = h24 % 12 || 12;
+  return `${h12}:${String(m).padStart(2, "0")} ${h24 < 12 ? "ص" : "م"}`;
+}
+
 // الطلاب المؤهلون من سجلات جلسة واحدة (دالة نقية للاختبار)
 function eligible(records, { day, startTime }) {
   const start = daily.minutesOfTime(startTime);
@@ -39,15 +47,17 @@ async function run({ now = new Date(), post } = {}) {
     const records = await FollowUp.find({ report: session._id }).select("student attendance arrivedAt").lean();
     const list = eligible(records, { day, startTime: halaqa.startTime });
     if (!list.length) continue;
-    const students = await Student.find({ _id: { $in: list.map((r) => r.student) }, active: true }).select("fullName photoVersion").lean();
+    const students = await Student.find({ _id: { $in: list.map((r) => r.student) }, active: true }).select("fullName gender photoVersion").lean();
     const byId = new Map(students.map((s) => [String(s._id), s]));
     const payload = {
       session: String(session._id), day, halaqa: halaqa.name, startTime: halaqa.startTime,
       students: list.filter((r) => byId.has(String(r.student))).map((r) => {
         const s = byId.get(String(r.student));
-        return { id: String(s._id), name: s.fullName, photoVersion: s.photoVersion || null };
+        return { id: String(s._id), name: s.fullName, photoVersion: s.photoVersion || null, time: clockLabel(r.arrivedAt) };
       }),
     };
+    // كارت بنات (من غير صور) لو أغلب الحاضرين بنات
+    payload.girls = students.filter((s) => s.gender === "female").length > students.length / 2;
     if (!payload.students.length) continue;
     const sender = await User.findById(session.teacher || halaqa.teacher).select("name role").lean();
     if (!sender) continue;
@@ -60,4 +70,4 @@ async function run({ now = new Date(), post } = {}) {
   return { posted };
 }
 
-module.exports = { run, eligible, keyFor, LATEST_MINUTES };
+module.exports = { clockLabel, run, eligible, keyFor, LATEST_MINUTES };
