@@ -20,6 +20,7 @@ const { scanBuffer } = require("../utils/virusScan");
 const { normalizePhone, isEgyptianPhone, escapeRegex, generateTemporaryPassword } = require("../utils/accounts");
 const { assertObjectId } = require("../utils/validation");
 const { assertDay, today } = require("../utils/dates");
+const { SERVICE_KEYS, withNewServices } = require("../utils/publicServices");
 
 const MB = 1024 * 1024;
 const IMAGE_MAX = 3 * MB;
@@ -109,7 +110,7 @@ async function parseContent(body) {
     join: { enabled: bool(b.join?.enabled, true), intro: str(b.join?.intro, 500) },
     services: {
       visible: bool(b.services?.visible, true),
-      items: list(b.services?.items, 8).map((i, index) => ({ key: str(i?.key, 20), visible: bool(i?.visible, true), order: Number.isInteger(i?.order) ? Math.min(99, Math.max(0, i.order)) : index })).filter((i) => ["quran","listen","qibla","prayer","adhkar","hijri","khatma","tasbeeh"].includes(i.key)),
+      items: list(b.services?.items, SERVICE_KEYS.length).map((i, index) => ({ key: str(i?.key, 20), visible: bool(i?.visible, true), order: Number.isInteger(i?.order) ? Math.min(99, Math.max(0, i.order)) : index })).filter((i) => SERVICE_KEYS.includes(i.key)),
     },
   };
   if (out.contact.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.contact.email)) throw new AppError("البريد الإلكتروني غير صحيح", 400);
@@ -158,7 +159,7 @@ async function publicPayload() {
     hero: content.hero?.visible ? { title: content.hero.title || "", subtitle: content.hero.subtitle || "", image: image(content.hero.imageId) } : null,
     about: null, features: [], programs: [], initiatives: [], news: [], faq: [], contact: null,
     join: { enabled: content.join?.enabled !== false, intro: content.join?.intro || "" },
-    services: { visible: content.services?.visible !== false, items: (content.services?.items?.length ? content.services.items : ["quran","listen","qibla","prayer","adhkar","hijri","khatma","tasbeeh"].map((key, order) => ({ key, visible: true, order }))).filter((i) => i.visible !== false).sort((a, b) => a.order - b.order).map((i) => i.key) },
+    services: { visible: content.services?.visible !== false, items: withNewServices(content.services?.items).filter((i) => i.visible !== false).map((i) => i.key) },
   };
   if (content.about?.visible && (content.about.text || content.about.vision || content.about.mission)) {
     data.about = { text: content.about.text || "", vision: content.about.vision || "", mission: content.about.mission || "" };
@@ -232,6 +233,11 @@ exports.getMedia = catchAsync(async (req, res) => {
   stream.pipe(res);
 });
 
+const adminView = (doc) => {
+  const content = doc.toObject();
+  return { ...content, services: { ...content.services, items: withNewServices(content.services?.items) } };
+};
+
 // GET /api/site/content (إدارة المحتوى)
 exports.getContent = catchAsync(async (req, res) => {
   const content = await loadContent();
@@ -240,7 +246,7 @@ exports.getContent = catchAsync(async (req, res) => {
   res.json({
     success: true,
     data: {
-      content: content.toObject(),
+      content: adminView(content),
       media: Object.fromEntries(media.map((m) => [String(m._id), { scanStatus: m.scanStatus }])),
     },
   });
@@ -262,7 +268,7 @@ exports.updateContent = catchAsync(async (req, res) => {
       meta: { sections: changed },
     });
   }
-  res.json({ success: true, message: "تم حفظ محتوى الموقع", data: { content: content.toObject() } });
+  res.json({ success: true, message: "تم حفظ محتوى الموقع", data: { content: adminView(content) } });
 });
 
 // POST /api/site/media — صورة (JPEG/PNG/WebP حتى 3MB)، فحص فيروسات قبل أي عرض
