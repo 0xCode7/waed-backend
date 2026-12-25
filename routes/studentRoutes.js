@@ -13,6 +13,7 @@ router.route("/")
   .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getStudents)
   .post(auth.allowTo("admin"), students.createStudent);
 router.post("/bulk", auth.allowTo("admin"), bulk.bulkStudents);
+router.post("/import", auth.allowTo("admin"), students.importStudents);
 router.get("/:id/follow-ups", auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getStudentFollowUps);
 router.get("/:id/memorization-map", auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getMemorizationMap);
 router.get("/:id/education", auth.allowTo("admin", "teacher", "supervisor"), education.getStudentEducation);
