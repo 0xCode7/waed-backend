@@ -6,6 +6,7 @@ const education = require("../controllers/educationController");
 const bulk = require("../controllers/bulkController");
 const studentAccount = require("../controllers/studentAccountController");
 const card = require("../controllers/studentCardController");
+const plan = require("../controllers/studentPlanController");
 const router = express.Router();
 
 router.use(auth.protect);
@@ -15,6 +16,12 @@ router.route("/")
 router.post("/bulk", auth.allowTo("admin"), bulk.bulkStudents);
 router.get("/:id/follow-ups", auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getStudentFollowUps);
 router.get("/:id/memorization-map", auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getMemorizationMap);
+// خطة الطالب: العرض للطاقم وولي الأمر، والتعديل للطاقم في نطاقه
+router.route("/:id/plan")
+  .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), plan.getPlan)
+  .put(auth.allowTo("admin", "teacher", "supervisor"), plan.updatePlan);
+router.post("/:id/plan/tests", auth.allowTo("admin", "teacher", "supervisor"), plan.addJuzTest);
+router.delete("/:id/plan/tests/:testId", auth.allowTo("admin", "teacher", "supervisor"), plan.removeJuzTest);
 router.get("/:id/education", auth.allowTo("admin", "teacher", "supervisor"), education.getStudentEducation);
 router.route("/:id/account")
   .get(auth.allowTo("admin"), studentAccount.getAccount)
