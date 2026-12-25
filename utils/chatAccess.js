@@ -204,6 +204,17 @@ async function syncStaffRoom(type) {
 
 // مزامنة كل ما يخص المستخدم قبل عرض قائمته (يشمل الغرف التي خرج من نطاقها ليُغلق وصوله)
 let lastFullSync = 0;
+// آخر مزامنة لكل غرفة حلقة: الغرف اللي المستخدم عضو فيها أصلًا مابتتزامنش تاني لو اتزامنت من أقل من ROOM_SYNC_MS
+// (فتح المحادثة نفسها بيزامنها دايمًا في accessConversation)
+const ROOM_SYNC_MS = 30 * 1000;
+const roomSyncedAt = new Map();
+async function syncRoomsFor(ids, memberHalaqas) {
+  const now = Date.now();
+  const due = [...ids].filter((id) => !memberHalaqas.has(id) || now - (roomSyncedAt.get(id) || 0) > ROOM_SYNC_MS);
+  for (let i = 0; i < due.length; i += 4) {
+    await Promise.all(due.slice(i, i + 4).map(async (id) => { await syncHalaqaRoom(id); roomSyncedAt.set(id, Date.now()); }));
+  }
+}
 async function syncForUser(user) {
   const halaqaIds = new Set();
   if (user.role === "parent") {
@@ -222,8 +233,9 @@ async function syncForUser(user) {
   }
   const memberRooms = await Member.find({ user: user._id, active: true }).select("conversation").lean();
   const rooms = await Conversation.find({ _id: { $in: memberRooms.map((m) => m.conversation) }, type: "halaqa" }).select("halaqa").lean();
+  const memberHalaqas = new Set(rooms.map((room) => sid(room.halaqa)));
   rooms.forEach((room) => halaqaIds.add(sid(room.halaqa)));
-  for (const id of halaqaIds) await syncHalaqaRoom(id);
+  await syncRoomsFor(halaqaIds, memberHalaqas);
   if (user.role === "admin" || user.role === "teacher") await syncStaffRoom("admin_teachers");
   if (user.role === "admin" || user.role === "supervisor") await syncStaffRoom("admin_supervisors");
 }
