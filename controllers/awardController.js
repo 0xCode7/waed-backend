@@ -264,6 +264,7 @@ exports.listHalaqas = catchAsync(async (req, res) => {
 exports.searchStudents = catchAsync(async (req, res) => {
   const filter = { active: true };
   if (req.query.halaqa) filter.halaqa = assertObjectId(String(req.query.halaqa), "الحلقة غير صحيحة");
+  if (req.query.student) filter.student = assertObjectId(String(req.query.student), "الطالب غير صحيح");
   const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 60) : "";
   if (q) filter.fullName = { $regex: escapeRegex(q), $options: "i" };
   const items = await Student.find(filter).select("fullName halaqa").populate("halaqa", "name").sort("fullName").limit(300).lean();
@@ -324,12 +325,13 @@ exports.createAward = catchAsync(async (req, res) => {
   res.status(201).json({ success: true, message: "تم حفظ التكريم كمسودة", data: serialize(award) });
 });
 
-// GET /api/awards?type=&status=&halaqa=&from=&to=
+// GET /api/awards?type=&status=&halaqa=&student=&from=&to=
 exports.listAwards = catchAsync(async (req, res) => {
   const filter = {};
   if (Award.AWARD_TYPES.includes(req.query.type)) filter.type = req.query.type;
   if (Award.AWARD_STATUSES.includes(req.query.status)) filter.status = req.query.status;
   if (req.query.halaqa) filter.halaqa = assertObjectId(String(req.query.halaqa), "الحلقة غير صحيحة");
+  if (req.query.student) filter.student = assertObjectId(String(req.query.student), "الطالب غير صحيح");
   if (req.query.from) filter["period.to"] = { $gte: assertDay(req.query.from) };
   if (req.query.to) filter["period.from"] = { $lte: assertDay(req.query.to) };
   const items = await Award.find(filter).populate(POPULATE).sort("-createdAt").limit(200);
