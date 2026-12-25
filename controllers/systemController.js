@@ -1,5 +1,6 @@
 const os = require("os");
 const path = require("path");
+const v8 = require("v8");
 const { execFileSync } = require("child_process");
 const mongoose = require("mongoose");
 const User = require("../models/userModel");
@@ -99,6 +100,8 @@ exports.getSystemStatus = catchAsync(async (req, res) => {
         rssMb: mb(memory.rss),
         heapUsedMb: mb(memory.heapUsed),
         heapTotalMb: mb(memory.heapTotal),
+        // الحد الحقيقي لنمو الذاكرة؛ heapTotal هو المحجوز الآن فقط ويكبر تلقائيًا
+        heapLimitMb: mb(Math.min(v8.getHeapStatistics().heap_size_limit, os.totalmem())),
       },
       system: {
         platform: `${os.type()} ${os.release()}`,
