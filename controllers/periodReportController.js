@@ -109,13 +109,13 @@ exports.listReports = catchAsync(async (req, res) => {
     filter.halaqa = filter.halaqa ? { $in: filter.halaqa.$in.filter((x) => String(x) === id) } : id;
   }
   if (STAFF.includes(req.user.role) && ['draft', 'published'].includes(req.query.status)) filter.status = req.query.status;
-  const result = await paginate(PeriodReport, filter, pageParams(req.query), { sort: { to: -1, _id: -1 }, buildQuery: (q) => q.populate('student', 'fullName').populate('halaqa', 'name') });
+  const result = await paginate(PeriodReport, filter, pageParams(req.query), { sort: { to: -1, _id: -1 }, buildQuery: (q) => q.populate('student', 'fullName gender').populate('halaqa', 'name') });
   res.json({ success: true, data: await viewFor(req.user, result.data), pagination: result.pagination });
 });
 
 // GET /api/period-reports/:id
 exports.getReport = catchAsync(async (req, res) => {
-  const report = await PeriodReport.findOne({ _id: assertObjectId(req.params.id, 'التقرير غير موجود'), ...(await readScope(req.user)) }).populate('student', 'fullName').populate('halaqa', 'name').lean();
+  const report = await PeriodReport.findOne({ _id: assertObjectId(req.params.id, 'التقرير غير موجود'), ...(await readScope(req.user)) }).populate('student', 'fullName gender').populate('halaqa', 'name').lean();
   if (!report) throw new AppError('التقرير غير موجود أو ليس ضمن صلاحياتك', 404);
   res.json({ success: true, data: (await viewFor(req.user, [report]))[0] });
 });
@@ -133,7 +133,7 @@ exports.updateReport = catchAsync(async (req, res) => {
   }
   await report.save();
   if (b.publish === true && report.status === 'draft') await publishMany([report], req.user);
-  const fresh = await PeriodReport.findById(report._id).populate('student', 'fullName').populate('halaqa', 'name').lean();
+  const fresh = await PeriodReport.findById(report._id).populate('student', 'fullName gender').populate('halaqa', 'name').lean();
   res.json({ success: true, data: (await viewFor(req.user, [fresh]))[0] });
 });
 
