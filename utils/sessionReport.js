@@ -41,7 +41,7 @@ async function fajrHeroIds(studentIds, day) {
 }
 
 // «مبارك الختم»: إنجازات الحفظ في الجلسة دي (ختم جزء أو سورة) من سجل حفظ كل طالب
-async function sessionAchievements(session, attended, nameOf, genderOf) {
+async function sessionAchievements(session, attended, nameOf, genderOf, photoOf) {
   const withPortion = attended.filter((r) => r.memorization?.surah && nameOf.has(String(r.student)));
   if (!withPortion.length) return [];
   const history = await FollowUp.find({
@@ -54,7 +54,7 @@ async function sessionAchievements(session, attended, nameOf, genderOf) {
     byStudent.get(key).push(h.memorization);
   }
   return withPortion.flatMap((r) => achievementsFor(r.memorization, byStudent.get(String(r.student)) || [])
-    .map((a) => ({ student: String(r.student), name: nameOf.get(String(r.student)), gender: genderOf.get(String(r.student)) || null, title: a.title })))
+    .map((a) => ({ student: String(r.student), name: nameOf.get(String(r.student)), gender: genderOf.get(String(r.student)) || null, photoVersion: photoOf.get(String(r.student)) || null, title: a.title })))
     .sort((a, b) => a.name.localeCompare(b.name, "ar"));
 }
 
@@ -63,9 +63,10 @@ async function buildGroupReport(session, halaqa) {
   const day = sessionDay(session);
   const records = await FollowUp.find({ report: session._id }).select("student attendance memorization review farReview").lean();
   const attended = records.filter((record) => ATTENDED.includes(record.attendance));
-  const students = await Student.find({ _id: { $in: attended.map((r) => r.student) } }).select("fullName gender").lean();
+  const students = await Student.find({ _id: { $in: attended.map((r) => r.student) } }).select("fullName gender photoVersion").lean();
   const nameOf = new Map(students.map((s) => [String(s._id), s.fullName]));
   const genderOf = new Map(students.map((s) => [String(s._id), s.gender]));
+  const photoOf = new Map(students.map((s) => [String(s._id), s.photoVersion || null]));
   const heroes = await fajrHeroIds(attended.map((r) => r.student), day);
   const next = nextByStudent(await Homework.find({ session: session._id, student: { $in: attended.map((r) => r.student) } })
     .select("student type portion description").lean());
@@ -91,7 +92,7 @@ async function buildGroupReport(session, halaqa) {
     students: rows,
     fajrHeroes: rows.filter((row) => heroes.has(row.student)).map((row) => row.name),
     girls: students.filter((s) => s.gender === "female").length > students.length / 2,
-    achievements: await sessionAchievements(session, attended, nameOf, genderOf),
+    achievements: await sessionAchievements(session, attended, nameOf, genderOf, photoOf),
   };
 }
 
