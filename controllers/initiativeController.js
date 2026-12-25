@@ -63,6 +63,37 @@ const FAJR_PRESET = {
   call: { enabled: true, offsetMinutes: 10 },
 };
 
+// مبادرات جاهزة تانية: الصلوات الخمس والورد اليومي (إقرار يومي من الطالب أو ولي الأمر، طول اليوم)
+const PRAYERS_PRESET = {
+  name: "الصلوات الخمس",
+  description: "سجّل كل يوم إنك صليت الصلوات الخمس في وقتها. الاستمرار بيزوّد نقاطك.",
+  preset: "prayers",
+  window: { opensAt: "00:00", closesAt: "23:59" },
+  methods: ["declaration"],
+  allowParentProxy: true,
+  requireConsent: false,
+  autoApprove: true,
+  points: { perDay: 1, streakBonus: { every: 7, bonus: 2 } },
+  mediaRetentionDays: 14,
+  leaderboard: { shortNames: true },
+  call: { enabled: false, offsetMinutes: 10 },
+};
+const WIRD_PRESET = {
+  name: "الورد اليومي",
+  description: "سجّل كل يوم إنك قريت وردك من القرآن في البيت. ممكن تسجل صوتك وانت بتقرا.",
+  preset: "wird",
+  window: { opensAt: "00:00", closesAt: "23:59" },
+  methods: ["declaration", "audio"],
+  allowParentProxy: true,
+  requireConsent: true,
+  autoApprove: true,
+  points: { perDay: 1, streakBonus: { every: 7, bonus: 2 } },
+  mediaRetentionDays: 14,
+  leaderboard: { shortNames: true },
+  call: { enabled: false, offsetMinutes: 10 },
+};
+const PRESETS = { fajr: FAJR_PRESET, prayers: PRAYERS_PRESET, wird: WIRD_PRESET };
+
 const SETTING_FIELDS = ["name", "description", "startDay", "endDay", "halaqas", "includeStudents", "timezone", "window", "methods",
   "allowParentProxy", "requireConsent", "autoApprove", "points", "mediaRetentionDays", "leaderboard", "call", "status"];
 
@@ -308,12 +339,12 @@ exports.list = catchAsync(async (req, res) => {
 });
 
 // GET /api/initiatives/presets — القوالب الجاهزة (لا تُنشأ تلقائيًا)
-exports.presets = (req, res) => res.json({ success: true, data: [{ key: "fajr", ...FAJR_PRESET }] });
+exports.presets = (req, res) => res.json({ success: true, data: Object.entries(PRESETS).map(([key, preset]) => ({ key, ...preset })) });
 
-// POST /api/initiatives { preset?: "fajr", ...settings }
+// POST /api/initiatives { preset?: "fajr" | "prayers" | "wird", ...settings }
 exports.create = catchAsync(async (req, res) => {
   const body = req.body || {};
-  const base = body.preset === "fajr" ? { ...FAJR_PRESET } : { preset: null };
+  const base = PRESETS[body.preset] ? { ...PRESETS[body.preset] } : { preset: null };
   const merged = { ...base, ...body, status: body.status || "draft" };
   const settings = await parseSettings(merged, {});
   const initiative = await Initiative.create({ ...settings, preset: base.preset, createdBy: req.user._id });
@@ -588,7 +619,7 @@ async function rankingFor(initiative, range = "all") {
   const elapsed = L.elapsedDays(period, todayDay, windowClosedToday);
   const lastElapsedDay = elapsed[elapsed.length - 1] || null;
 
-  const students = await Student.find(eligibleFilter(initiative)).select("fullName halaqa").lean();
+  const students = await Student.find(eligibleFilter(initiative)).select("fullName halaqa gender").lean();
   const eligibleIds = new Set(students.map((s) => sid(s._id)));
   const entries = period.from <= period.to
     ? await InitiativeEntry.find({ initiative: initiative._id, status: "approved", day: { $gte: period.from, $lte: period.to } })
@@ -633,13 +664,49 @@ exports.leaderboard = catchAsync(async (req, res) => {
     success: true,
     data: {
       range, period, elapsedDays: elapsed.length,
-      top: ranked.slice(0, 3).map(strip),
+      top: ranked.slice(0, 10).map(strip),
       ...(access.manager || access.staff ? { participants: ranked.slice(0, 100).map(strip), participantCount: ranked.length } : { participantCount: ranked.length }),
       halaqas: L.rankHalaqas(groups, elapsed.length),
       mine,
       rules: "الترتيب بالنقاط، ثم الاستمرارية الحالية الأطول، ثم متوسط وقت التسجيل الأبكر، ثم الاسم. نسبة الحلقة = المشاركات المعتمدة ÷ (الطلاب المؤهلين × الأيام المنقضية).",
     },
   });
+});
+
+// POST /api/initiatives/:id/board { range } — نشر «لوحة الشرف» (أول 10 من كل حلقة) في غرف الحلقات
+// يدوي بس: المسؤول بيدوس الزرار، ونفس الفترة بتحدّث نفس البطاقة بدل رسالة جديدة.
+exports.postBoard = catchAsync(async (req, res) => {
+  const initiative = await loadInitiative(req.params.id);
+  if (initiative.status !== "active") throw new AppError("فعّل المبادرة الأول قبل نشر لوحة الشرف", 400);
+  const range = ["week", "month", "all"].includes(req.body?.range) ? req.body.range : "week";
+  const { period, students, ranked } = await rankingFor(initiative, range);
+  const halaqaOf = new Map(students.map((st) => [sid(st._id), sid(st.halaqa)]));
+  const girlsOf = new Map(students.map((st) => [sid(st._id), st.gender === "female"]));
+  const halaqaDocs = await Halaqa.find({ _id: { $in: initiative.halaqas } }).select("name").lean();
+  const { postToHalaqaRoom } = require("./chatController");
+  const sender = { _id: req.user._id, name: req.user.name, role: req.user.role };
+  const label = { week: "الأسبوع", month: "الشهر", all: "المبادرة" }[range];
+  const posted = [];
+  for (const h of halaqaDocs) {
+    const rows = ranked.filter((r) => halaqaOf.get(r.student) === sid(h._id) && r.points > 0).slice(0, 10);
+    if (!rows.length) continue;
+    const girls = rows.filter((r) => girlsOf.get(r.student)).length > rows.length / 2;
+    const result = await postToHalaqaRoom({
+      halaqaId: h._id, sender, kind: "initiative_board",
+      text: `🏅 لوحة شرف ${initiative.name} — ${label}`,
+      payload: {
+        initiative: initiative.name, range, rangeLabel: label, period, halaqa: h.name, girls,
+        top: rows.map((r, i) => ({ rank: i + 1, name: r.name, points: r.points, streak: r.streak })),
+      },
+      key: `initiative-board-${initiative._id}-${h._id}-${range}-${period.from}`,
+    });
+    if (result) posted.push({ halaqa: h.name, count: rows.length, updated: result.updated });
+  }
+  await audit.record(req.user, {
+    action: "initiative.board", entity: { type: "initiative", id: initiative._id, label: initiative.name },
+    summary: `نشر لوحة شرف ${initiative.name} (${label}) في ${posted.length} غرفة`, meta: { range },
+  });
+  res.json({ success: true, data: { posted } });
 });
 
 // ===== المراجعة =====

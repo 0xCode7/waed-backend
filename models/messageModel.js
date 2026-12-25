@@ -7,7 +7,7 @@ const messageSchema = new mongoose.Schema({
   senderName: { type: String, trim: true },
   senderRole: { type: String, trim: true },
   // session_report / first_attendees: بطاقات يرسلها النظام لغرفة الحلقة (payload مبني بحقول مسموحة فقط)
-  kind: { type: String, enum: ["text", "attachment", "session_report", "first_attendees", "fajr_call", "month_knights", "hemma_day"], default: "text" },
+  kind: { type: String, enum: ["text", "attachment", "session_report", "first_attendees", "fajr_call", "month_knights", "hemma_day", "initiative_board"], default: "text" },
   payload: { type: mongoose.Schema.Types.Mixed, default: undefined },
   text: { type: String, trim: true, maxlength: 4000 },
   attachment: { type: mongoose.Schema.Types.ObjectId, ref: "Attachment", default: null },

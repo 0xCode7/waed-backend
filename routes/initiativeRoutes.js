@@ -19,6 +19,7 @@ router.get("/:id/entries", manage, initiatives.listEntries);
 router.patch("/:id/entries/:entryId", manage, initiatives.reviewEntry);
 router.get("/:id/me", auth.allowTo("student", "parent"), initiatives.mine);
 router.get("/:id/leaderboard", initiatives.leaderboard);
+router.post("/:id/board", manage, initiatives.postBoard);
 router.get("/:id/media/:mediaId", manage, initiatives.getMedia);
 
 module.exports = router;
