@@ -5,6 +5,7 @@ const Halaqa = require("../models/halaqaModel");
 const { Initiative, InitiativeEntry } = require("../models/initiativeModel");
 const daily = require("./dailyEvaluation");
 const { ATTENDED } = require("./education");
+const { effectiveKnights } = require("./halaqaKnight");
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
@@ -103,8 +104,9 @@ async function statsFor(halaqaIds, from, to, { todayDay } = {}) {
     bySession.get(String(session._id)).push(row);
   }
   const knightCount = new Map();
-  for (const rows of bySession.values()) {
-    for (const id of sessionKnights(rows)) knightCount.set(id, (knightCount.get(id) || 0) + 1);
+  for (const [sessionId, rows] of bySession) {
+    const session = sessionById.get(sessionId);
+    for (const id of effectiveKnights(session, rows, sessionKnights)) knightCount.set(id, (knightCount.get(id) || 0) + 1);
   }
 
   const out = new Map(halaqas.map((h) => [String(h._id), { halaqa: h, sessions: 0, students: new Map() }]));

@@ -108,6 +108,7 @@ async function parseContent(body) {
       socials: { facebook: safeUrl(socials.facebook, 300), instagram: safeUrl(socials.instagram, 300), youtube: safeUrl(socials.youtube, 300), telegram: safeUrl(socials.telegram, 300) },
     },
     join: { enabled: bool(b.join?.enabled, true), intro: str(b.join?.intro, 500) },
+    stats: { visible: bool(b.stats?.visible) },
     services: {
       visible: bool(b.services?.visible, true),
       items: list(b.services?.items, SERVICE_KEYS.length).map((i, index) => ({ key: str(i?.key, 20), visible: bool(i?.visible, true), order: Number.isInteger(i?.order) ? Math.min(99, Math.max(0, i.order)) : index })).filter((i) => SERVICE_KEYS.includes(i.key)),
@@ -151,13 +152,33 @@ async function cleanImageIds(ids) {
 
 const isOpenForRegistration = (program) => program.status === "open" && Boolean(program.parentRegistration);
 
+// أرقام مجمّعة للموقع العام (عدد بس، من غير أسماء)، بتتحسب كل 6 ساعات على الأكتر
+let statsCache = null;
+async function publicStats() {
+  if (statsCache && Date.now() - statsCache.at < 6 * 60 * 60 * 1000) return statsCache.data;
+  const HalaqaReport = require("../models/halaqaReportModel");
+  const FollowUp = require("../models/studentFollowUpModel");
+  const { portionAyahs } = require("../utils/quran");
+  const [students, halaqas, sessions] = await Promise.all([
+    Student.countDocuments({ active: true }),
+    Halaqa.countDocuments({ active: true }),
+    HalaqaReport.countDocuments({ status: "completed" }),
+  ]);
+  let memorizedAyahs = 0;
+  const cursor = FollowUp.find({ "memorization.surah": { $exists: true }, "memorization.grade": { $ne: "repeat" } }).select("memorization").lean().cursor();
+  for await (const r of cursor) memorizedAyahs += portionAyahs(r.memorization) || 0;
+  const data = { students, halaqas, sessions, memorizedAyahs };
+  statsCache = { at: Date.now(), data };
+  return data;
+}
+
 async function publicPayload() {
   const content = (await SiteContent.findOne({ key: "main" }).lean()) || new SiteContent({ key: "main" }).toObject();
   const clean = await cleanImageIds([...publishedImageIds(content)]);
   const image = (id) => (id && clean.has(String(id)) ? mediaUrl(id) : null);
   const data = {
     hero: content.hero?.visible ? { title: content.hero.title || "", subtitle: content.hero.subtitle || "", image: image(content.hero.imageId) } : null,
-    about: null, features: [], programs: [], initiatives: [], news: [], faq: [], contact: null,
+    about: null, features: [], programs: [], initiatives: [], news: [], faq: [], contact: null, stats: null,
     join: { enabled: content.join?.enabled !== false, intro: content.join?.intro || "" },
     services: { visible: content.services?.visible !== false, items: withNewServices(content.services?.items).filter((i) => i.visible !== false).map((i) => i.key) },
   };
@@ -199,6 +220,7 @@ async function publicPayload() {
       .map((i) => ({ id: i._id, title: i.title, body: i.body || "", day: i.day || null, image: image(i.imageId) }));
   }
   if (content.faq?.visible) data.faq = (content.faq.items || []).map((i) => ({ q: i.q, a: i.a }));
+  if (content.stats?.visible) data.stats = await publicStats();
   if (content.contact?.visible) {
     const c = content.contact;
     const socials = Object.fromEntries(Object.entries(c.socials || {}).filter(([, v]) => v));
@@ -259,7 +281,7 @@ exports.updateContent = catchAsync(async (req, res) => {
   const parsed = await parseContent(req.body);
   content.set({ ...parsed, updatedBy: req.user._id });
   await content.save();
-  const sections = ["hero", "about", "features", "programs", "initiatives", "news", "faq", "contact", "join", "services"];
+  const sections = ["hero", "about", "features", "programs", "initiatives", "news", "faq", "contact", "join", "services", "stats"];
   const changed = sections.filter((key) => JSON.stringify(audit.clean(before[key]) ?? null) !== JSON.stringify(audit.clean(content.toObject()[key]) ?? null));
   if (changed.length) {
     await audit.record(req.user, {

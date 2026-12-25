@@ -172,7 +172,7 @@ describe("initiatives — رجال الفجر", () => {
     assert.equal((await api("GET", `/initiatives/${ctx.id}/entries?status=review`, ctx.T1)).status, 403);
   });
 
-  test("الترتيب: أعلى ثلاثة بأسماء مختصرة بلا وسائط، ونسبة الحلقة العادلة", async () => {
+  test("الترتيب: أول 10 بأسماء مختصرة بلا وسائط، ونسبة الحلقة العادلة", async () => {
     at("2026-12-12T06:00:00Z"); // 08:00 محليًا: نافذة اليوم مغلقة فيُحتسب اليوم
     const res = await api("GET", `/initiatives/${ctx.id}/leaderboard?range=all`, ctx.P1);
     assert.equal(res.status, 200, JSON.stringify(res.json));
@@ -182,7 +182,7 @@ describe("initiatives — رجال الفجر", () => {
     assert.ok(!/media|storageKey|sha256/.test(JSON.stringify(data)));
     // الأسماء الكاملة لا تظهر في الترتيب (فقط في "mine" لأبناء ولي الأمر نفسه)
     assert.ok(!/عمر أحمد|يوسف خالد/.test(JSON.stringify({ top: data.top, halaqas: data.halaqas })));
-    assert.equal(data.participants, undefined); // ولي الأمر يرى الأعلى ثلاثة فقط
+    assert.equal(data.participants, undefined); // ولي الأمر يرى أول 10 فقط (من غير قايمة المشاركين كاملة)
     // حلقة ب: 2 ÷ (1 × 12) = 16.7% ، حلقة أ: 2 ÷ (2 × 12) = 8.3%
     assert.deepEqual(data.halaqas.map((g) => [g.name, g.approved, g.possible, g.rate]), [["حلقة ب", 2, 12, 16.7], ["حلقة أ", 2, 24, 8.3]]);
     assert.equal(data.mine.length, 2);
@@ -214,5 +214,21 @@ describe("initiatives — رجال الفجر", () => {
     assert.equal((await purgeExpiredMedia()).removed, 2);
     assert.equal((await api("GET", `/initiatives/${ctx.id}/media/${ctx.mediaId}`, ctx.SA)).status, 410);
     assert.equal(await InitiativeEntry.countDocuments({ initiative: ctx.id }), 5);
+  });
+  test("القوالب الجاهزة ولوحة الشرف في غرف الحلقات", async () => {
+    const presets = await api("GET", "/initiatives/presets", ctx.SA);
+    assert.deepEqual(presets.json.data.map((p) => p.key), ["fajr", "prayers", "wird"]);
+    assert.equal((await api("POST", `/initiatives/${ctx.id}/board`, ctx.P1, { range: "all" })).status, 403);
+    at("2026-12-12T06:00:00Z");
+    const res = await api("POST", `/initiatives/${ctx.id}/board`, ctx.SA, { range: "all" });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.ok(Array.isArray(res.json.data.posted));
+    // مسودات تكريم الأوائل: مرة واحدة لكل طالب في نفس الفترة
+    const first = await api("POST", `/initiatives/${ctx.id}/awards`, ctx.SA, { range: "all", count: 1 });
+    assert.equal(first.status, 201, JSON.stringify(first.json));
+    assert.ok(first.json.data.created >= 1);
+    const again = await api("POST", `/initiatives/${ctx.id}/awards`, ctx.SA, { range: "all", count: 1 });
+    assert.equal(again.json.data.created, 0);
+    assert.equal((await api("POST", `/initiatives/${ctx.id}/awards`, ctx.T1, { range: "all" })).status, 403);
   });
 });

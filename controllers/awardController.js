@@ -128,7 +128,8 @@ const serialize = (award) => ({
   title: award.title,
   halaqa: award.halaqa?._id ? { id: award.halaqa._id, name: award.halaqa.name } : null,
   period: award.period,
-  student: award.student?._id ? { id: award.student._id, fullName: award.student.fullName } : null,
+  // gender/photoVersion لتصميم الكارت (فارس/نجمة) وجلب الصورة؛ مكان الصورة نفسه لا يُرسل أبدًا
+  student: award.student?._id ? { id: award.student._id, fullName: award.student.fullName, gender: award.student.gender || null, photoVersion: award.student.photoVersion || null } : null,
   method: award.method,
   scoreSnapshot: award.scoreSnapshot,
   reason: award.reason || null,
@@ -150,12 +151,12 @@ const serializeMine = (award) => ({
   title: award.title,
   halaqa: award.halaqa?.name || null,
   period: award.period,
-  student: { id: award.student._id, fullName: award.student.fullName },
+  student: { id: award.student._id, fullName: award.student.fullName, gender: award.student.gender || null, photoVersion: award.student.photoVersion || null },
   template: { id: award.template?.id, palette: award.template?.palette, texts: award.template?.texts || {} },
   publishedAt: award.publishedAt,
 });
 
-const POPULATE = [{ path: "student", select: "fullName parent userAccount active" }, { path: "halaqa", select: "name" }];
+const POPULATE = [{ path: "student", select: "fullName gender photoVersion parent userAccount active" }, { path: "halaqa", select: "name" }];
 
 async function loadAward(id) {
   const award = await Award.findById(assertObjectId(id, "التكريم غير موجود")).populate(POPULATE);
@@ -323,12 +324,13 @@ exports.createAward = catchAsync(async (req, res) => {
   res.status(201).json({ success: true, message: "تم حفظ التكريم كمسودة", data: serialize(award) });
 });
 
-// GET /api/awards?type=&status=&halaqa=&from=&to=
+// GET /api/awards?type=&status=&halaqa=&student=&from=&to=
 exports.listAwards = catchAsync(async (req, res) => {
   const filter = {};
   if (Award.AWARD_TYPES.includes(req.query.type)) filter.type = req.query.type;
   if (Award.AWARD_STATUSES.includes(req.query.status)) filter.status = req.query.status;
   if (req.query.halaqa) filter.halaqa = assertObjectId(String(req.query.halaqa), "الحلقة غير صحيحة");
+  if (req.query.student) filter.student = assertObjectId(String(req.query.student), "الطالب غير صحيح");
   if (req.query.from) filter["period.to"] = { $gte: assertDay(req.query.from) };
   if (req.query.to) filter["period.from"] = { $lte: assertDay(req.query.to) };
   const items = await Award.find(filter).populate(POPULATE).sort("-createdAt").limit(200);

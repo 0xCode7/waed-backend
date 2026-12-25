@@ -148,6 +148,16 @@ describe("daily evaluation out of 50", () => {
     assert.equal(JSON.stringify(other.json).includes("sharedWithParent"), false);
   });
 
+  test("the memorization map counts the completed session for the parent", async () => {
+    const res = await api("GET", `/students/${ctx.b._id}/memorization-map`, ctx.P1);
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(res.json.data.totalAyahs, 6236);
+    const infitar = res.json.data.surahs.find((item) => item.surah === 82);
+    assert.ok(res.json.data.surahs.find((item) => item.surah === 81).memorized >= 5);
+    assert.equal(infitar.memorized, 0, "review portions are not memorization");
+    assert.equal(typeof res.json.data.juzs[29].memorized, "number");
+  });
+
   test("the teacher's completed report waits for the supervisor's review before reaching the room", async () => {
     const rooms = await api("GET", "/chat/conversations", ctx.P1);
     const room = rooms.json.data.find((item) => item.type === "halaqa");
