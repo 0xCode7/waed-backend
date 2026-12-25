@@ -296,3 +296,102 @@ exports.getMemorizationMap = catchAsync(async (req, res) => {
   res.json({ success: true, data: { student: { id: String(student._id), fullName: student.fullName, memorizedJuz: student.memorizedJuz || 0 }, ...map } });
 });
 exports._studentQueryFor = studentQueryFor;
+
+// ====================== استيراد طلاب من ملف (Excel/CSV بيتقري في الواجهة) ======================
+// POST /api/students/import { rows: [{ fullName, halaqa, gender, age, parentPhone, parentName }], preview }
+// preview: true → نتيجة كل صف بدون أي تعديل. من غير preview → بيضيف الصفوف الجاهزة بس، وبيرجّع بيانات دخول أولياء الأمور الجداد.
+// الاسم المكرر (مع طالب موجود أو صف تاني في نفس الملف) مايتضافش.
+const IMPORT_MAX = 200;
+const normName = (value) => convertDigits(String(value || ""))
+  .replace(/[ً-ٟ]/g, "").replace(/[أإآٱ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي").replace(/\s+/g, "").trim();
+const GENDERS = { male: "male", ذكر: "male", ولد: "male", m: "male", female: "female", انثي: "female", أنثى: "female", انثى: "female", بنت: "female", f: "female" };
+const genderOf = (value) => GENDERS[String(value || "").trim().toLowerCase()] || GENDERS[normName(value)] || null;
+
+async function planImport(rows) {
+  const [halaqas, existing] = await Promise.all([
+    Halaqa.find({ program: null }).select("name active").lean(),
+    Student.find({}).select("fullName").lean(),
+  ]);
+  const halaqaBy = new Map();
+  halaqas.forEach((h) => { halaqaBy.set(String(h._id), h); halaqaBy.set(normName(h.name), h); halaqaBy.set(normName(h.name).replace(/^حلقه/, ""), h); });
+  const taken = new Set(existing.map((s) => normName(s.fullName)));
+  const phones = [];
+  const plan = rows.map((raw, index) => {
+    const errors = [];
+    const fullName = String(raw?.fullName || "").replace(/\s+/g, " ").trim();
+    if (fullName.split(" ").length < 2 || fullName.length > 100) errors.push("الاسم لازم يكون اسمين على الأقل");
+    const halaqaKey = normName(raw?.halaqa).replace(/^حلقه/, "");
+    const halaqa = raw?.halaqa ? (halaqaBy.get(String(raw.halaqa)) || halaqaBy.get(halaqaKey)) : null;
+    if (raw?.halaqa && !halaqa) errors.push("الحلقة مش موجودة");
+    if (halaqa && halaqa.active === false) errors.push("الحلقة موقوفة");
+    const gender = genderOf(raw?.gender);
+    if (!gender) errors.push("النوع لازم ذكر أو أنثى");
+    let age = null;
+    if (raw?.age !== undefined && raw?.age !== null && String(raw.age).trim() !== "") {
+      age = Number(convertDigits(String(raw.age)));
+      if (!Number.isInteger(age) || age < 3 || age > 30) errors.push("السن من 3 لـ 30");
+    }
+    let phone = null;
+    try { phone = parsePhone(convertDigits(String(raw?.parentPhone ?? "")), "رقم ولي الأمر غلط أو ناقص"); } catch (error) { errors.push(error.message); }
+    if (phone) phones.push(phone);
+    const key = normName(fullName);
+    const duplicate = key && taken.has(key);
+    if (key) taken.add(key);
+    return { row: index + 1, fullName, halaqa: halaqa ? { _id: halaqa._id, name: halaqa.name } : null, gender, age, phone, parentName: String(raw?.parentName || "").trim(), errors, duplicate };
+  });
+  const users = await User.find({ phone: { $in: [...new Set(phones)] } }).select("phone role name").lean();
+  const byPhone = new Map(users.map((u) => [u.phone, u]));
+  const newParents = new Map();
+  plan.forEach((item) => {
+    if (!item.phone) return;
+    const user = byPhone.get(item.phone);
+    if (user && user.role !== "parent") item.errors.push("الرقم ده متسجل لحساب مش ولي أمر");
+    else if (user) item.parent = "existing";
+    else if (newParents.has(item.phone)) { item.parent = "new"; if (!item.parentName) item.parentName = newParents.get(item.phone); }
+    else if (item.parentName.length < 3) item.errors.push("ولي الأمر جديد: اكتب اسمه");
+    else { item.parent = "new"; newParents.set(item.phone, item.parentName); }
+    item.parentLabel = user?.name || item.parentName;
+  });
+  plan.forEach((item) => { item.status = item.errors.length ? "error" : item.duplicate ? "duplicate" : "ready"; });
+  return plan;
+}
+
+const importView = (item) => ({
+  row: item.row, fullName: item.fullName, halaqa: item.halaqa?.name || null, gender: item.gender, age: item.age,
+  parent: item.parent || null, parentName: item.parentLabel || null, status: item.status, errors: item.errors,
+});
+
+exports.importStudents = catchAsync(async (req, res) => {
+  const rows = req.body?.rows;
+  if (!Array.isArray(rows) || !rows.length) throw new AppError("مفيش صفوف في الملف", 400);
+  if (rows.length > IMPORT_MAX) throw new AppError(`أقصى عدد في المرة ${IMPORT_MAX} طالب`, 400);
+  const plan = await planImport(rows);
+  const summary = (list) => ({ total: list.length, ready: list.filter((i) => i.status === "ready").length, errors: list.filter((i) => i.status === "error").length, duplicates: list.filter((i) => i.status === "duplicate").length });
+  if (req.body.preview !== false) return res.json({ success: true, preview: true, summary: summary(plan), data: plan.map(importView) });
+
+  const credentials = [];
+  for (const item of plan.filter((i) => i.status === "ready")) {
+    try {
+      const student = new Student({ fullName: item.fullName, gender: item.gender, ...(item.age ? { age: item.age } : {}), halaqa: item.halaqa?._id || null, parent: new mongoose.Types.ObjectId() });
+      await student.validate();
+      const { parent, credentials: created } = await resolveParent({ parentPhone: item.phone, parentName: item.parentName });
+      if (created) credentials.push(created);
+      student.parent = parent._id;
+      await student.save();
+      await notifyChildLinked(student, parent._id);
+      item.status = "created";
+    } catch (error) {
+      item.status = "error";
+      item.errors.push(error.message || "تعذر الإضافة");
+    }
+  }
+  const created = plan.filter((i) => i.status === "created").length;
+  await audit.record(req.user, {
+    action: "student.import",
+    entity: { type: "students", label: `${created} طالب` },
+    summary: `استيراد ${created} طالب من ملف${credentials.length ? ` وإنشاء ${credentials.length} حساب ولي أمر` : ""}`,
+    meta: { rows: rows.length, created, parentsCreated: credentials.length },
+  });
+  res.status(201).json({ success: true, summary: { ...summary(plan), created }, data: plan.map(importView), parentCredentials: credentials });
+});
+exports._importInternals = { planImport, genderOf, normName };
