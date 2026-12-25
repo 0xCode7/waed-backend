@@ -12,7 +12,7 @@ after(h.stop);
 const ctx = {};
 const api = (method, path, token, body) => h.api(method, path, { token, body });
 const portion = (surah, grade) => ({ surah, fromAyah: 1, toAyah: 5, grade });
-const evaluation = (score) => ({ behavior: score, attention: score, listening: score, bag: score });
+const evaluation = (score) => ({ behavior: score, attention: score, listening: score, bag: 5 });
 
 before(async () => {
   await h.start();
