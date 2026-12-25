@@ -264,7 +264,6 @@ exports.listHalaqas = catchAsync(async (req, res) => {
 exports.searchStudents = catchAsync(async (req, res) => {
   const filter = { active: true };
   if (req.query.halaqa) filter.halaqa = assertObjectId(String(req.query.halaqa), "الحلقة غير صحيحة");
-  if (req.query.student) filter.student = assertObjectId(String(req.query.student), "الطالب غير صحيح");
   const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 60) : "";
   if (q) filter.fullName = { $regex: escapeRegex(q), $options: "i" };
   const items = await Student.find(filter).select("fullName halaqa").populate("halaqa", "name").sort("fullName").limit(300).lean();
