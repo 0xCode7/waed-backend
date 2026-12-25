@@ -34,7 +34,7 @@ function buildMemorizationMap(records) {
   }
   const surahs = SURAHS.map(([name, total], i) => {
     const surah = i + 1, done = surahCount.get(surah) || 0;
-    return { surah, name, total, memorized: done, juz: juzOf(surah, 1), lastMemorized: lastMemorized.get(surah) || null, lastReview: lastReview.get(surah) || null };
+    return { surah, name, total, memorized: done, juz: juzOf(surah, 1), juzEnd: juzOf(surah, total), lastMemorized: lastMemorized.get(surah) || null, lastReview: lastReview.get(surah) || null };
   });
   const juzTotals = new Map();
   for (const s of surahs) for (let a = 1; a <= s.total; a += 1) { const j = juzOf(s.surah, a); juzTotals.set(j, (juzTotals.get(j) || 0) + 1); }
