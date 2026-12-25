@@ -62,6 +62,7 @@ describe("المحتوى العام", () => {
     assert.deepEqual(res.json.data.programs, []);
     assert.deepEqual(res.json.data.news, []);
     assert.equal(res.json.data.contact, null);
+    assert.equal(res.json.data.stats, null); // «واعد بالأرقام» مخفي لحد ما الإدارة تفعّله
   });
 
   test("يعرض المنشور والظاهر فقط وبحقول آمنة", async () => {
@@ -208,5 +209,16 @@ describe("طلبات الانضمام", () => {
     await api("PUT", "/site/content", ctx.A, { join: { enabled: false } });
     site.resetLimits();
     assert.equal((await api("POST", "/site/join-requests", null, { ...valid, phone: "01099998888" }, { ip: "10.9.0.7" })).status, 403);
+  });
+});
+
+describe("واعد بالأرقام", () => {
+  test("أعداد بس من غير أسماء، وبتظهر بعد التفعيل", async () => {
+    const content = (await api("GET", "/site/content", ctx.A)).json.data.content;
+    const saved = await api("PUT", "/site/content", ctx.A, { ...content, stats: { visible: true } });
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    const stats = (await api("GET", "/site/public")).json.data.stats;
+    assert.deepEqual(Object.keys(stats).sort(), ["halaqas", "memorizedAyahs", "sessions", "students"]);
+    for (const v of Object.values(stats)) assert.equal(typeof v, "number");
   });
 });
