@@ -9,6 +9,8 @@ const Student = require("../models/studentModel");
 const FollowUp = require("../models/studentFollowUpModel");
 const Homework = require("../models/homeworkModel");
 const { formatPortion } = require("./quran");
+const absence = require("./absenceAlerts");
+const Halaqa = require("../models/halaqaModel");
 
 const clip = (text, max) => (text && text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
@@ -82,8 +84,12 @@ async function notifySessionCompleted(session) {
     ]);
     const studentIds = [...new Set([...records, ...homework].map((item) => String(item.student)))];
     if (!studentIds.length) return;
-    const students = await Student.find({ _id: { $in: studentIds }, active: true }).select("fullName parent userAccount").lean();
+    const students = await Student.find({ _id: { $in: studentIds }, active: true }).select("fullName gender parent userAccount").lean();
     const entries = [];
+    // الغياب: رسالة متدرجة حسب التكرار + ملخص للإدارة
+    const absentIds = records.filter((r) => r.attendance === "absent").map((r) => String(r.student));
+    const history = absentIds.length ? await absence.historyFor(absentIds, day) : new Map();
+    const absentRows = [];
     students.forEach((student) => {
       const id = String(student._id);
       const name = student.fullName.split(" ")[0];
@@ -92,12 +98,18 @@ async function notifySessionCompleted(session) {
       const childLink = (tab) => `/dashboard/children/${id}?tab=${tab}`;
       if (record) {
         const absent = record.attendance === "absent";
+        let message = { title: `متابعة جديدة لـ${name}`, body: followUpText(record) };
+        if (absent) {
+          const level = absence.absenceLevel(history.get(id) || [{ day, attendance: "absent" }], day);
+          absentRows.push({ name: student.fullName.split(" ").slice(0, 2).join(" "), ...level });
+          message = absence.parentMessage(level, { name, girl: student.gender === "female", day });
+        }
         entries.push({
           user: student.parent,
           type: absent ? "absence" : "followup",
           key: `${absent ? "absence" : "followup"}:${sessionId}:${id}`,
-          title: absent ? `غياب ${name} في جلسة ${day}` : `متابعة جديدة لـ${name}`,
-          body: absent ? "سجّل المعلم غيابًا بدون عذر في هذه الجلسة." : followUpText(record),
+          title: message.title,
+          body: message.body,
           link: childLink(absent ? "attendance" : "records"),
         });
         if (student.userAccount && !absent) {
@@ -121,6 +133,15 @@ async function notifySessionCompleted(session) {
         }
       }
     });
+    if (absentRows.length) {
+      const halaqa = await Halaqa.findById(session.halaqa).select("name supervisor").lean();
+      const admins = await User.find({ role: "admin", active: true }).select("_id").lean();
+      const staff = [...new Set([...admins.map((u) => String(u._id)), halaqa?.supervisor && String(halaqa.supervisor)].filter(Boolean))];
+      const summary = absence.adminSummary(absentRows, { halaqa: halaqa?.name || "", day });
+      staff.forEach((user) => entries.push({
+        user, type: "absence", key: `absence_summary:${sessionId}`, title: summary.title, body: summary.body, link: `/dashboard/sessions/${sessionId}`,
+      }));
+    }
     await notify(entries);
   } catch (error) {
     console.error("[notify] session completed:", error.message);
