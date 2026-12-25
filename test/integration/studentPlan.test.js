@@ -14,7 +14,7 @@ before(async () => {
   await h.createUser({ name: "معلم تاني", phone: "01100000502", role: "teacher" });
   const parent = await h.createUser({ name: "ولي أمر الخطة", phone: "01200000501", role: "parent" });
   const halaqa = await Halaqa.create({ name: "حلقة الخطة", teacher: teacher._id, days: [0, 3] });
-  ctx.student = await Student.create({ fullName: "طالب الخطة", gender: "male", parent: parent._id, halaqa: halaqa._id });
+  ctx.student = await Student.create({ fullName: "طالب الخطة", age: 10, gender: "male", parent: parent._id, halaqa: halaqa._id });
   ctx.teacher = (await h.login("01100000501")).token;
   ctx.other = (await h.login("01100000502")).token;
   ctx.parent = (await h.login("01200000501")).token;
