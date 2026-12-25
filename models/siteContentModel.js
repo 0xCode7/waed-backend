@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { SERVICE_KEYS } = require("../utils/publicServices");
 
 // محتوى الموقع العام (وثيقة واحدة key = "main"). كل قسم له visible؛ الافتراضي مخفي وفارغ
 // (لا نخترع إنجازات أو أرقامًا أو شهادات — الإدارة تكتب المحتوى الحقيقي وتنشره).
@@ -75,7 +76,7 @@ const siteContentSchema = new Schema({
   },
   services: {
     visible: { type: Boolean, default: true },
-    items: [{ _id: false, key: { type: String, enum: ["quran","listen","qibla","prayer","adhkar","hijri","khatma","tasbeeh"], required: true }, visible: { type: Boolean, default: true }, order: { type: Number, min: 0, max: 99, default: 0 } }],
+    items: [{ _id: false, key: { type: String, enum: SERVICE_KEYS, required: true }, visible: { type: Boolean, default: true }, order: { type: Number, min: 0, max: 99, default: 0 } }],
   },
   updatedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
 }, { timestamps: true });
