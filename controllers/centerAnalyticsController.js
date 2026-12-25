@@ -16,7 +16,9 @@ const { hasPermission } = require('./authController');
 const { sessionsInPeriod } = require('./educationController');
 const { scopedHalaqaIds } = require('../utils/scope');
 const { assertObjectId } = require('../utils/validation');
-const { parsePeriod, addDays, daysBetween, dateFromDay } = require('../utils/dates');
+const { parsePeriod, addDays, daysBetween, dateFromDay, weekdayOf, today } = require('../utils/dates');
+const { effectiveDays } = require('../utils/schedule');
+const HalaqaReport = require('../models/halaqaReportModel');
 const { portionAyahs } = require('../utils/quran');
 const scoring = require('../utils/reportScoring');
 
@@ -50,7 +52,7 @@ async function scopeOf(user, halaqaParam) {
     if (ids && !ids.some((x) => String(x) === id)) throw new AppError('الحلقة ليست ضمن صلاحياتك', 403);
     ids = [id];
   }
-  const halaqas = await Halaqa.find({ ...(ids ? { _id: { $in: ids } } : { active: true }) }).select('name teacher supervisor').populate('teacher', 'name').lean();
+  const halaqas = await Halaqa.find({ ...(ids ? { _id: { $in: ids } } : { active: true }) }).select('name teacher supervisor days schedule createdAt').populate('teacher', 'name').lean();
   return { centerWide, halaqas, ids: halaqas.map((h) => h._id) };
 }
 
@@ -136,12 +138,29 @@ exports.overview = catchAsync(async (req, res) => {
   const participants = programs.flatMap((p) => p.contextualMembers.filter((m) => m.role === 'participant'));
   const activeTeachers = await User.countDocuments({ _id: { $in: teacherIds }, active: true });
 
+  // التزام التسجيل: أيام الحلقة المجدولة في الفترة (من يوم إنشائها لحد النهارده) مقابل الجلسات المسجلة فعلًا
+  const recorded = await HalaqaReport.aggregate([
+    { $match: { halaqa: { $in: scope.ids }, day: { $gte: from, $lte: to } } },
+    { $group: { _id: '$halaqa', days: { $addToSet: '$day' } } },
+  ]);
+  const recordedBy = new Map(recorded.map((r) => [String(r._id), r.days.length]));
+  const lastDay = to < today() ? to : today();
+  const scheduledDays = (h) => {
+    const days = effectiveDays(h);
+    if (!days.length) return 0;
+    const created = h.createdAt ? new Date(h.createdAt).toISOString().slice(0, 10) : from;
+    let n = 0;
+    for (let d = created > from ? created : from; d <= lastDay; d = addDays(d, 1)) if (days.includes(weekdayOf(d))) n += 1;
+    return n;
+  };
   const byHalaqa = scope.halaqas.map((h) => {
     const b = current.byHalaqa.get(String(h._id)) || { present: 0, late: 0, absent: 0, memorized: 0, scores: [] };
     return {
       id: h._id, name: h.name, teacher: h.teacher?.name || null, students: studentsBy.get(String(h._id)) || 0,
       attendanceRate: pct(b.present + b.late, b.present + b.late + b.absent), memorizedAyahs: b.memorized,
       averageScore: b.scores.length ? round1(b.scores.reduce((x, y) => x + y, 0) / b.scores.length) : null,
+      sessions: recordedBy.get(String(h._id)) || 0, scheduled: scheduledDays(h),
+      recordingRate: (() => { const sc = scheduledDays(h); return sc ? Math.min(100, pct(recordedBy.get(String(h._id)) || 0, sc)) : null; })(),
     };
   });
   const byTeacher = teacherIds.map((t) => {
