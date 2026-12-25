@@ -223,5 +223,12 @@ describe("initiatives — رجال الفجر", () => {
     const res = await api("POST", `/initiatives/${ctx.id}/board`, ctx.SA, { range: "all" });
     assert.equal(res.status, 200, JSON.stringify(res.json));
     assert.ok(Array.isArray(res.json.data.posted));
+    // مسودات تكريم الأوائل: مرة واحدة لكل طالب في نفس الفترة
+    const first = await api("POST", `/initiatives/${ctx.id}/awards`, ctx.SA, { range: "all", count: 1 });
+    assert.equal(first.status, 201, JSON.stringify(first.json));
+    assert.ok(first.json.data.created >= 1);
+    const again = await api("POST", `/initiatives/${ctx.id}/awards`, ctx.SA, { range: "all", count: 1 });
+    assert.equal(again.json.data.created, 0);
+    assert.equal((await api("POST", `/initiatives/${ctx.id}/awards`, ctx.T1, { range: "all" })).status, 403);
   });
 });

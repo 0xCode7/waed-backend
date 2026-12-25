@@ -709,6 +709,36 @@ exports.postBoard = catchAsync(async (req, res) => {
   res.json({ success: true, data: { posted } });
 });
 
+// POST /api/initiatives/:id/awards { range, count } — مسودات تكريم لأوائل المبادرة (كل حلقة لوحدها)
+// مسودات بس: بتستنى اعتماد ونشر الإدارة من صفحة التكريمات، والتكرار لنفس الطالب ونفس الفترة بيتجاهل.
+exports.draftAwards = catchAsync(async (req, res) => {
+  const initiative = await loadInitiative(req.params.id);
+  const range = ["week", "month", "all"].includes(req.body?.range) ? req.body.range : "all";
+  const count = Math.min(10, Math.max(1, Number.parseInt(req.body?.count, 10) || 3));
+  const { period, students, ranked } = await rankingFor(initiative, range);
+  if (period.from > period.to) throw new AppError("الفترة لسه مابدأتش", 400);
+  const halaqaOf = new Map(students.map((st) => [sid(st._id), sid(st.halaqa)]));
+  const { systemAward } = require("./awardController").helpers;
+  const created = []; const skipped = [];
+  for (const h of initiative.halaqas || []) {
+    const rows = ranked.filter((r) => halaqaOf.get(r.student) === sid(h) && r.points > 0).slice(0, count);
+    for (const [i, r] of rows.entries()) {
+      const result = await systemAward({
+        type: "initiative", title: `أوائل ${initiative.name}`.slice(0, 80), halaqa: sid(h), from: period.from, to: period.to,
+        studentId: r.student, snapshot: { score: r.points, daily: null },
+        reason: `المركز ${i + 1} في الحلقة بـ${r.points} نقطة و${r.approvedDays} يوم`, actor: req.user,
+        uniqueKey: `initiative:${initiative._id}:${r.student}:${period.from}:${period.to}`,
+      });
+      (result.award ? created : skipped).push(result.award || result.skipped);
+    }
+  }
+  await audit.record(req.user, {
+    action: "initiative.awards", entity: { type: "initiative", id: initiative._id, label: initiative.name },
+    summary: `ترشيح ${created.length} تكريم لأوائل ${initiative.name}`, meta: { range, count },
+  });
+  res.status(201).json({ success: true, data: { created: created.length, skipped: skipped.length } });
+});
+
 // ===== المراجعة =====
 // GET /api/initiatives/:id/entries?status=&day=
 exports.listEntries = catchAsync(async (req, res) => {
