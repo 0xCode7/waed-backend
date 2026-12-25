@@ -326,11 +326,12 @@ async function planImport(rows) {
     if (halaqa && halaqa.active === false) errors.push("الحلقة موقوفة");
     const gender = genderOf(raw?.gender);
     if (!gender) errors.push("النوع لازم ذكر أو أنثى");
+    // السن مطلوب في ملف الطالب
     let age = null;
     if (raw?.age !== undefined && raw?.age !== null && String(raw.age).trim() !== "") {
       age = Number(convertDigits(String(raw.age)));
       if (!Number.isInteger(age) || age < 3 || age > 30) errors.push("السن من 3 لـ 30");
-    }
+    } else errors.push("السن ناقص");
     let phone = null;
     try { phone = parsePhone(convertDigits(String(raw?.parentPhone ?? "")), "رقم ولي الأمر غلط أو ناقص"); } catch (error) { errors.push(error.message); }
     if (phone) phones.push(phone);
@@ -372,7 +373,7 @@ exports.importStudents = catchAsync(async (req, res) => {
   const credentials = [];
   for (const item of plan.filter((i) => i.status === "ready")) {
     try {
-      const student = new Student({ fullName: item.fullName, gender: item.gender, ...(item.age ? { age: item.age } : {}), halaqa: item.halaqa?._id || null, parent: new mongoose.Types.ObjectId() });
+      const student = new Student({ fullName: item.fullName, gender: item.gender, age: item.age, halaqa: item.halaqa?._id || null, parent: new mongoose.Types.ObjectId() });
       await student.validate();
       const { parent, credentials: created } = await resolveParent({ parentPhone: item.phone, parentName: item.parentName });
       if (created) credentials.push(created);

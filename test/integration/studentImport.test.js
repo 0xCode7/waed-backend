@@ -15,16 +15,16 @@ before(async () => {
   ctx.parent = await h.createUser({ name: "ولي أمر موجود", phone: "01200000401", role: "parent" });
   await h.createUser({ name: "أدمن الاستيراد", phone: "01100000402", role: "admin" });
   ctx.halaqa = await Halaqa.create({ name: "حلقة الاستيراد", teacher: teacher._id });
-  await Student.create({ fullName: "طالب موجود قبل كده", gender: "male", parent: ctx.parent._id, halaqa: ctx.halaqa._id });
+  await Student.create({ fullName: "طالب موجود قبل كده", age: 10, gender: "male", parent: ctx.parent._id, halaqa: ctx.halaqa._id });
   ctx.admin = (await h.login("01100000402")).token;
   ctx.teacher = (await h.login("01100000401")).token;
 });
 
 const rows = [
   { fullName: "أحمد محمد علي", halaqa: "الاستيراد", gender: "ذكر", age: "٩", parentPhone: "01200000401" },
-  { fullName: "مريم محمد علي", halaqa: "حلقة الاستيراد", gender: "أنثى", parentPhone: "01200000499", parentName: "محمد علي" },
-  { fullName: "سلمى محمد علي", halaqa: "حلقة الاستيراد", gender: "بنت", parentPhone: "01200000499" },
-  { fullName: "طالب موجود قبل كده", halaqa: "حلقة الاستيراد", gender: "ذكر", parentPhone: "01200000401" },
+  { fullName: "مريم محمد علي", halaqa: "حلقة الاستيراد", gender: "أنثى", age: "11", parentPhone: "01200000499", parentName: "محمد علي" },
+  { fullName: "سلمى محمد علي", halaqa: "حلقة الاستيراد", gender: "بنت", age: 7, parentPhone: "01200000499" },
+  { fullName: "طالب موجود قبل كده", halaqa: "حلقة الاستيراد", gender: "ذكر", age: 10, parentPhone: "01200000401" },
   { fullName: "ناقص", halaqa: "حلقة مش موجودة", gender: "؟", parentPhone: "123" },
 ];
 
