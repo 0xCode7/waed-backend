@@ -12,7 +12,7 @@ const ENTRY_STATUSES = ["approved", "pending", "flagged", "rejected"];
 const initiativeSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, maxlength: 80 },
   description: { type: String, trim: true, maxlength: 1000 },
-  preset: { type: String, enum: ["fajr", null], default: null },
+  preset: { type: String, enum: ["fajr", "prayers", "wird", null], default: null },
   template: { type: String, enum: ["quran_wird", null], default: null },
   frequency: { type: String, enum: ["daily", "weekly", "once"], default: "daily" },
   targetAudiences: [{ type: String, enum: ['student','teacher','supervisor','parent','admin','all'] }],
