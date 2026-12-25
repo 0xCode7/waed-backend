@@ -1,6 +1,7 @@
 const express = require("express");
 const auth = require("../controllers/authController");
 const initiatives = require("../controllers/initiativeController");
+const guests = require("../controllers/publicInitiativeController");
 
 const router = express.Router();
 const manage = auth.allowPermission("student_affairs");
@@ -21,6 +22,8 @@ router.get("/:id/me", auth.allowTo("student", "parent"), initiatives.mine);
 router.get("/:id/leaderboard", initiatives.leaderboard);
 router.post("/:id/board", manage, initiatives.postBoard);
 router.post("/:id/awards", manage, initiatives.draftAwards);
+router.get("/:id/guests", manage, guests.list);
+router.delete("/:id/guests/:guestId", manage, guests.remove);
 router.get("/:id/media/:mediaId", manage, initiatives.getMedia);
 
 module.exports = router;

@@ -95,7 +95,7 @@ const WIRD_PRESET = {
 const PRESETS = { fajr: FAJR_PRESET, prayers: PRAYERS_PRESET, wird: WIRD_PRESET };
 
 const SETTING_FIELDS = ["name", "description", "startDay", "endDay", "halaqas", "includeStudents", "timezone", "window", "methods",
-  "allowParentProxy", "requireConsent", "autoApprove", "points", "mediaRetentionDays", "leaderboard", "call", "status"];
+  "allowParentProxy", "requireConsent", "autoApprove", "publicJoin", "points", "mediaRetentionDays", "leaderboard", "call", "status"];
 
 function validTimeZone(tz) {
   try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; }
@@ -147,7 +147,7 @@ async function parseSettings(body, existing = {}) {
     if (!Array.isArray(body.methods) || !body.methods.length || body.methods.some((m) => !METHODS.includes(m))) throw new AppError("اختر وسيلة مشاركة واحدة على الأقل", 400);
     out.methods = [...new Set(body.methods)];
   }
-  ["allowParentProxy", "requireConsent", "autoApprove"].forEach(bool);
+  ["allowParentProxy", "requireConsent", "autoApprove", "publicJoin"].forEach(bool);
   if (body.points !== undefined) {
     const num = (v, max) => {
       const n = Number(v ?? 0);
@@ -196,8 +196,8 @@ async function parseSettings(body, existing = {}) {
   }
   const halaqas = out.halaqas || existing.halaqas || [];
   const include = out.includeStudents || existing.includeStudents || [];
-  if ((out.status || existing.status) === "active" && !halaqas.length && !include.length) {
-    throw new AppError("اختر الحلقات المشاركة قبل تفعيل المبادرة", 400);
+  if ((out.status || existing.status) === "active" && !halaqas.length && !include.length && !(out.publicJoin ?? existing.publicJoin)) {
+    throw new AppError("اختر الحلقات المشاركة أو افتح المبادرة للجميع قبل تفعيلها", 400);
   }
   return out;
 }
@@ -298,7 +298,7 @@ const publicView = (initiative, manager) => {
   };
   if (!manager) return base;
   return {
-    ...base, halaqas: initiative.halaqas, includeStudents: initiative.includeStudents, autoApprove: initiative.autoApprove,
+    ...base, halaqas: initiative.halaqas, includeStudents: initiative.includeStudents, autoApprove: initiative.autoApprove, publicJoin: Boolean(initiative.publicJoin),
     createdAt: initiative.createdAt,
     ...(initiative.preset === "fajr" ? { call: callView(initiative) } : {}),
   };
