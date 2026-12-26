@@ -17,6 +17,7 @@ const { notify } = require("../utils/notify");
 const storage = require("../utils/chatStorage");
 const { sniff } = require("../utils/fileType");
 const { scanBuffer } = require("../utils/virusScan");
+const { mediaUrl, cleanImageIds, withImages } = require("../utils/programImages");
 const { normalizePhone, isEgyptianPhone, escapeRegex, generateTemporaryPassword } = require("../utils/accounts");
 const { assertObjectId } = require("../utils/validation");
 const { assertDay, today } = require("../utils/dates");
@@ -120,8 +121,6 @@ async function parseContent(body) {
   return out;
 }
 
-const mediaUrl = (id) => (id ? `/site/media/${id}` : null);
-
 // الصور المستخدمة في محتوى منشور فعليًا
 function publishedImageIds(content) {
   const ids = [];
@@ -130,11 +129,6 @@ function publishedImageIds(content) {
   if (content.programs?.visible) (content.programs.items || []).forEach((i) => { if (i.published && i.imageId) ids.push(String(i.imageId)); });
   if (content.initiatives?.visible) (content.initiatives.items || []).forEach((i) => { if (i.published && i.imageId) ids.push(String(i.imageId)); });
   return new Set(ids);
-}
-
-async function cleanImageIds(ids) {
-  if (!ids.length) return new Set();
-  return new Set((await SiteMedia.find({ _id: { $in: ids }, scanStatus: "clean" }).select("_id").lean()).map((m) => String(m._id)));
 }
 
 const isOpenForRegistration = (program) => program.status === "open" && Boolean(program.parentRegistration);
@@ -176,7 +170,8 @@ async function publicPayload() {
   if (content.programs?.visible) {
     const items = (content.programs.items || []).filter((i) => i.published);
     const programs = await Program.find({ _id: { $in: items.map((i) => i.program) } })
-      .select("name description audience deliveryMode startDate endDate status parentRegistration").lean();
+      .select("name description audience deliveryMode startDate endDate status parentRegistration imageId").lean();
+    await withImages(programs);
     const byId = new Map(programs.map((p) => [String(p._id), p]));
     data.programs = items.sort((a, b) => (a.order || 0) - (b.order || 0)).map((i) => {
       const p = byId.get(String(i.program));
@@ -184,7 +179,8 @@ async function publicPayload() {
       return {
         id: p._id, name: p.name, summary: i.summary || p.description || "", audience: p.audience || "",
         deliveryMode: p.deliveryMode || "in_person", startDate: p.startDate || null, endDate: p.endDate || null,
-        openForRegistration: isOpenForRegistration(p), image: image(i.imageId), imageAlt: i.imageAlt || p.name,
+        // صورة مخصصة للموقع لو موجودة، وإلا صورة البرنامج نفسه
+        openForRegistration: isOpenForRegistration(p), image: image(i.imageId) || p.image, imageAlt: i.imageAlt || p.name,
       };
     }).filter(Boolean);
   }
@@ -222,11 +218,12 @@ exports.getPublic = catchAsync(async (req, res) => {
   res.json({ success: true, data: await publicPayload() });
 });
 
-// GET /api/site/media/:id — صورة منشورة وسليمة فقط
+// GET /api/site/media/:id — صورة سليمة فقط: مستخدمة في محتوى منشور أو غلاف برنامج
 exports.getMedia = catchAsync(async (req, res) => {
   const id = assertObjectId(req.params.id, "الصورة غير موجودة");
   const content = await SiteContent.findOne({ key: "main" }).lean();
-  if (!content || !publishedImageIds(content).has(id)) throw new AppError("الصورة غير موجودة", 404);
+  const used = (content && publishedImageIds(content).has(id)) || (await Program.exists({ imageId: id }));
+  if (!used) throw new AppError("الصورة غير موجودة", 404);
   const media = await SiteMedia.findById(id).lean();
   if (!media || media.scanStatus !== "clean") throw new AppError("الصورة غير موجودة", 404);
   if (!storage.enabled() || !(await storage.exists(media.storageKey))) throw new AppError("الصورة غير موجودة", 404);

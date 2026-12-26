@@ -135,6 +135,48 @@ describe("المحتوى العام", () => {
   });
 });
 
+describe("صورة البرنامج", () => {
+  const upload = async () => (await h.api("POST", "/site/media", { token: ctx.A, rawBody: PNG, headers: { "Content-Type": "image/png" } })).json.data.id;
+  const publish = (imageId) => api("PUT", "/site/content", ctx.A, { programs: { visible: true, items: [{ program: String(ctx.pPub._id), published: true, imageId }] } });
+  const publicImage = async () => (await api("GET", "/site/public")).json.data.programs[0].image;
+
+  test("الإدارة تضيفها وتغيّرها وتزيلها، وتظهر في اللوحة والموقع ولأولياء الأمور", async () => {
+    const [first, second] = [await upload(), await upload()];
+    const path = `/programs/${ctx.pPub._id}`;
+    assert.equal((await api("GET", `/site/media/${first}`)).status, 404, "غير مستخدمة بعد");
+    assert.equal((await api("PATCH", path, ctx.T, { imageId: first })).status, 403);
+    assert.equal((await api("PATCH", path, ctx.A, { imageId: "x" })).status, 400);
+    assert.equal((await api("PATCH", path, ctx.A, { imageId: "64b000000000000000000000" })).status, 400);
+
+    assert.equal((await api("PATCH", path, ctx.A, { imageId: first })).status, 200);
+    const url = `/site/media/${first}`;
+    assert.equal((await api("GET", path, ctx.A)).json.data.image, url);
+    assert.equal((await api("GET", "/programs", ctx.A)).json.data.find((p) => p._id === String(ctx.pPub._id)).image, url);
+    assert.equal((await api("GET", "/programs", ctx.A)).json.data.find((p) => p._id === String(ctx.pHidden._id)).image, null);
+    assert.equal((await api("GET", "/parent/programs", ctx.P)).json.data.open[0].image, url);
+    assert.equal((await fetch(`http://127.0.0.1:${h.port()}/api${url}`)).status, 200);
+
+    // الموقع: صورة البرنامج، إلا لو اختيرت صورة مختلفة للعرض
+    assert.equal((await publish(null)).status, 200);
+    assert.equal(await publicImage(), url);
+    assert.equal((await publish(second)).status, 200);
+    assert.equal(await publicImage(), `/site/media/${second}`);
+    await publish(null);
+
+    // تعديل حقل آخر لا يمس الصورة
+    await api("PATCH", path, ctx.A, { goal: "هدف" });
+    assert.equal(await publicImage(), url);
+    await SiteMedia.updateOne({ _id: first }, { scanStatus: "failed" });
+    assert.equal(await publicImage(), null, "لا تظهر قبل نجاح الفحص");
+    await SiteMedia.updateOne({ _id: first }, { scanStatus: "clean" });
+
+    await api("PATCH", path, ctx.A, { imageId: second });
+    assert.equal((await api("GET", url)).status, 404, "القديمة لم تعد متاحة");
+    await api("PATCH", path, ctx.A, { imageId: null });
+    assert.equal(await publicImage(), null);
+  });
+});
+
 describe("طلبات الانضمام", () => {
   const valid = { guardianName: "ولي أمر جديد", phone: "01011112222", studentName: "طالب جديد", studentAge: 8, gender: "male", deliveryPreference: "online" };
 
