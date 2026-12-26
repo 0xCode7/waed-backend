@@ -49,7 +49,7 @@ function payloadFor(entry, { preview = false, badge } = {}) {
   let body;
   if (entry.type === "message" && meta.sender) {
     const where = meta.place ? ` في ${ROOM_WORD[meta.room] || "غرفة"} ${meta.place}` : "";
-    const action = meta.place ? `أرسل رسالة جديدة${where}.` : "أرسل لك رسالة خاصة.";
+    const action = meta.action || (meta.place ? `أرسل رسالة جديدة${where}.` : "أرسل لك رسالة خاصة.");
     body = preview && meta.preview ? `${meta.sender}${meta.place ? ` · ${meta.place}` : ""}\n${clip(meta.preview, 120)}` : `${meta.sender}\n${action}`;
   } else if (entry.type === "live" && !preview) {
     body = clip(entry.title, 120) || generic; // عناوين إشعارات البث عبارات ثابتة بلا أسماء

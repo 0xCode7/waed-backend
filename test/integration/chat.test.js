@@ -169,6 +169,58 @@ describe("messages", () => {
     assert.equal(await Notification.countDocuments({ user: ctx.t1._id, type: "message" }), 3, "new event after reading");
   });
 
+  test("reactions: one per member, members only, sender notified once, removable", async () => {
+    const react = (token, emoji, id = ctx.m1) => api("PUT", `/chat/messages/${id}/reaction`, token, { emoji });
+    ok(await react(ctx.T1, "👍"));
+    const second = await react(ctx.T1, "🤲");
+    ok(second);
+    assert.deepEqual(second.json.data.reactions, [{ emoji: "🤲", count: 1, users: [String(ctx.t1._id)] }]);
+    await Promise.all([react(ctx.P3, "🤲"), react(ctx.P3, "🤲"), react(ctx.P1, "❤️")]);
+    const list = await api("GET", `/chat/conversations/${ctx.room1}/messages`, ctx.P1);
+    const view = list.json.data.find((m) => m.id === ctx.m1).reactions;
+    assert.deepEqual(view.map((r) => [r.emoji, r.count]), [["❤️", 1], ["🤲", 2]]);
+    const notes = await Notification.find({ user: ctx.p1._id, key: /:reaction:/ }).lean();
+    assert.equal(notes.length, 2, "one per reactor, none for own reaction");
+    assert.match(notes[0].title, /تفاعل مع رسالتك/);
+    assert.equal((await react(ctx.P2, "👍")).status, 404, "outsider");
+    assert.equal((await react(ctx.ST, "👍")).status, 403, "student");
+    assert.equal((await react(ctx.T1, "💩")).status, 400);
+    assert.equal((await react(ctx.T1, { $ne: 1 })).status, 400);
+    assert.deepEqual((await react(ctx.P1, null)).json.data.reactions.map((r) => r.emoji), ["🤲"]);
+  });
+
+  test("app inbox: device token reads new unread notifications only, honours mute, preview and revocation", async () => {
+    const inbox = async (token, since = 0) => {
+      const r = await fetch(`${base()}/push/device/inbox?since=${since}`, { headers: { "X-Device-Token": token, "X-Forwarded-For": "10.250.0.9" } });
+      return { status: r.status, json: await r.json() };
+    };
+    const { token } = (await api("POST", "/push/device", ctx.T2)).json.data;
+    const shown = (await api("POST", "/push/device", ctx.T2, { preview: true })).json.data.token;
+    const start = (await inbox(token)).json.now;
+    ok(await send(ctx.P2, ctx.room2, "نص خاص"), 201);
+    ok(await send(ctx.P2, ctx.room2, "نص أحدث"), 201);
+    const got = await inbox(token, start);
+    assert.equal(got.json.data.length, 1, "latest per conversation");
+    assert.equal(got.json.data[0].link, `/dashboard/messages/${ctx.room2}`);
+    assert.ok(!JSON.stringify(got.json).includes("نص"), "no message text by default");
+    assert.match((await inbox(shown, start)).json.data[0].body, /نص أحدث/);
+    assert.equal((await inbox(token, got.json.now)).json.data.length, 0, "not repeated");
+    ok(await api("PATCH", `/chat/conversations/${ctx.room2}/mute`, ctx.T2, { duration: "hour" }));
+    assert.equal((await inbox(token, start)).json.data.length, 0, "muted");
+    ok(await api("PATCH", `/chat/conversations/${ctx.room2}/mute`, ctx.T2, { duration: "off" }));
+    ok(await api("POST", `/chat/conversations/${ctx.room2}/read`, ctx.T2));
+    assert.equal((await inbox(token, start)).json.data.length, 0, "read");
+    // الرمز لا يفتح أي مسار آخر، ويبطل مع كلمة المرور أو الإزالة
+    assert.equal((await api("GET", "/chat/conversations", token)).status, 401);
+    assert.equal((await inbox("x".repeat(43))).status, 401);
+    const gone = await fetch(`${base()}/push/device`, { method: "DELETE", headers: { "X-Device-Token": shown, "X-Forwarded-For": "10.250.0.9" } });
+    assert.equal(gone.status, 200);
+    assert.equal((await inbox(shown)).status, 401);
+    await User.updateOne({ _id: ctx.t2._id }, { $inc: { tokenVersion: 1 } });
+    assert.equal((await inbox(token)).status, 401);
+    await User.updateOne({ _id: ctx.t2._id }, { $inc: { tokenVersion: -1 } });
+  });
+
   test("sender cannot be spoofed and clientKey prevents duplicates", async () => {
     const res = await send(ctx.P1, ctx.room1, "رسالة بمفتاح", { sender: String(ctx.t1._id), senderName: "المعلم الأول", clientKey: "key-0001-abcd" });
     ok(res, 201);

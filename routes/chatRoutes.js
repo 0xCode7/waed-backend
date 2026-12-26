@@ -22,6 +22,7 @@ router.patch("/conversations/:id/mute", chat.muteConversation);
 router.post("/conversations/:id/attachments", express.raw({ type: () => true, limit: "31mb" }), chat.uploadAttachment);
 router.get("/attachments/:id", chat.downloadAttachment);
 router.delete("/messages/:id", chat.deleteMessage);
+router.put("/messages/:id/reaction", chat.reactToMessage);
 
 router.use("/admin", auth.allowTo("admin"));
 router.get("/admin/rooms", admin.listRooms);

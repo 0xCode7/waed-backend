@@ -14,6 +14,8 @@ const messageSchema = new mongoose.Schema({
   replyTo: { type: mongoose.Schema.Types.ObjectId, ref: "Message", default: null },
   // يمنع تكرار نفس الرسالة عند إعادة الإرسال بعد انقطاع الشبكة
   clientKey: { type: String, default: undefined },
+  // تفاعل واحد لكل عضو (utils/reactions)
+  reactions: { type: [{ _id: false, user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, emoji: { type: String, required: true } }], default: undefined },
   deletedAt: { type: Date, default: null },
   deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
 }, { timestamps: { createdAt: true, updatedAt: false } });
