@@ -32,6 +32,8 @@ const programSchema = new mongoose.Schema({
   }],
   certificate: { enabled: { type: Boolean, default: false }, approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' } },
   goal: { type: String, trim: true, maxlength: 500 },
+  // غلاف البرنامج في لوحة التحكم والموقع العام (اختياري)
+  imageId: { type: mongoose.Schema.Types.ObjectId, ref: "SiteMedia", default: null },
   deliveryMode: { type: String, enum: DELIVERY_MODES, default: "in_person" },
   startDate: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
   endDate: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
@@ -52,6 +54,7 @@ const programSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 programSchema.index({ status: 1 });
+programSchema.index({ imageId: 1 }, { partialFilterExpression: { imageId: { $type: "objectId" } } });
 programSchema.index({ teachers: 1 });
 programSchema.index({ supervisors: 1 });
 

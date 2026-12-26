@@ -21,6 +21,8 @@ const { today, addDays, assertDay, parsePeriod } = require("../utils/dates");
 const { normalizeDays, effectiveDays } = require("../utils/schedule");
 const { parseMeetingLink } = require("../utils/enrollment");
 const { sessionsInPeriod } = require("./educationController");
+const SiteMedia = require("../models/siteMediaModel");
+const { withImages } = require("../utils/programImages");
 
 const { PROGRAM_STATUSES, DELIVERY_MODES } = Program;
 const { ENROLLMENT_STATUSES } = Enrollment;
@@ -178,6 +180,10 @@ async function programValues(body, existing) {
   if (endDate !== undefined) values.endDate = endDate;
   const capacity = positiveInt(body.capacity, 5000, "السعة");
   if (capacity !== undefined) values.capacity = capacity;
+  if (body.imageId !== undefined) {
+    values.imageId = body.imageId ? assertObjectId(body.imageId, "الصورة غير صحيحة") : null;
+    if (values.imageId && !(await SiteMedia.exists({ _id: values.imageId, scanStatus: { $ne: "infected" } }))) throw new AppError("الصورة غير موجودة. أعد رفعها", 400);
+  }
   if (body.parentRegistration !== undefined) values.parentRegistration = Boolean(body.parentRegistration);
   if (body.audiences !== undefined) {
     const allowed = ['student','teacher','supervisor','parent','admin','all'];
@@ -280,6 +286,7 @@ exports.listPrograms = catchAsync(async (req, res) => {
   const programs = await Program.find(filter).populate("type", "name").populate("teachers", "name").populate("supervisors", "name")
     .sort("-createdAt").limit(300).lean();
   const statsFor = await programStats(programs.map((item) => item._id));
+  await withImages(programs);
   res.json({
     success: true,
     results: programs.length,
@@ -307,7 +314,7 @@ exports.updateProgram = catchAsync(async (req, res) => {
   const values = await programValues(req.body || {}, program);
   program.set(values);
   await program.save();
-  const changes = audit.diff(before, program.toObject(), ["name", "type", "status", "deliveryMode", "startDate", "endDate", "capacity", "teachers", "supervisors", "parentRegistration"]);
+  const changes = audit.diff(before, program.toObject(), ["name", "type", "status", "deliveryMode", "startDate", "endDate", "capacity", "teachers", "supervisors", "parentRegistration", "imageId"]);
   if (changes.length || values.plan) {
     const fields = changes.map((item) => item.field);
     await audit.record(req.user, {
@@ -389,10 +396,11 @@ exports.getProgram = catchAsync(async (req, res) => {
       .populate("history.toGroup", "name").populate("history.fromGroup", "name").sort("-updatedAt").limit(1000).lean(),
     programStats([program._id]),
   ]);
+  const [view] = await withImages([program.toObject()]);
   res.json({
     success: true,
     data: {
-      ...program.toObject(),
+      ...view,
       access: { full, admin, canEditPlan: admin || (req.user.role === "teacher" && full) },
       planProgress: planProgress(program.plan),
       ...statsFor(program._id),
@@ -886,6 +894,7 @@ const publicProgram = (program, extra = {}) => ({
   name: program.name,
   description: program.description || null,
   type: program.type?.name || null,
+  image: program.image || null,
   audience: program.audience || null,
   goal: program.goal || null,
   deliveryMode: program.deliveryMode,
@@ -923,7 +932,7 @@ const familyEnrollment = (item) => {
 };
 
 const FAMILY_POPULATE = [
-  { path: "program", select: "name description type audience goal deliveryMode startDate endDate status requirements plan", populate: { path: "type", select: "name" } },
+  { path: "program", select: "name description type audience goal deliveryMode startDate endDate status requirements plan imageId", populate: { path: "type", select: "name" } },
   { path: "group", select: "name teacher days schedule startTime location deliveryMode meetingLink", populate: { path: "teacher", select: "name" } },
 ];
 
@@ -936,6 +945,7 @@ exports.parentPrograms = catchAsync(async (req, res) => {
   ]);
   const rejected = await Enrollment.find({ student: { $in: children.map((c) => c._id) }, status: "rejected" }).populate(FAMILY_POPULATE).sort("-updatedAt").limit(20).lean();
   const statsFor = await programStats(open.map((p) => p._id));
+  await withImages([...open, ...[...enrollments, ...rejected].map((item) => item.program)]);
   res.json({
     success: true,
     data: {
@@ -1017,6 +1027,7 @@ exports.studentPrograms = catchAsync(async (req, res) => {
   if (!student) throw new AppError("لا يوجد ملف طالب نشط مرتبط بهذا الحساب. تواصل مع إدارة المركز.", 403);
   const enrollments = await Enrollment.find({ student: student._id, status: { $in: ["awaiting_group", "enrolled", "suspended", "completed"] } })
     .populate(FAMILY_POPULATE).sort("-createdAt").lean();
+  await withImages(enrollments.map((item) => item.program));
   res.json({ success: true, data: enrollments.map((item) => {
     const view = familyEnrollment(item);
     delete view.parentNote;
@@ -1039,12 +1050,13 @@ const memberView = (m) => ({
 // GET /api/programs/my-training — البرامج التي يشارك فيها المعلم/المشرف كمتدرب
 exports.myTraining = catchAsync(async (req, res) => {
   const programs = await Program.find({ contextualMembers: { $elemMatch: { user: req.user._id, role: "participant" } } })
-    .select("name description goal type status deliveryMode startDate endDate contextualMembers audiences").populate("type", "name").sort("-createdAt").lean();
+    .select("name description goal type status deliveryMode startDate endDate contextualMembers audiences imageId").populate("type", "name").sort("-createdAt").lean();
+  await withImages(programs);
   res.json({
     success: true,
     data: programs.map((p) => {
       const me = p.contextualMembers.find((m) => String(m.user) === String(req.user._id) && m.role === "participant");
-      return { _id: p._id, name: p.name, description: p.description, goal: p.goal, type: p.type, status: p.status, deliveryMode: p.deliveryMode, startDate: p.startDate, endDate: p.endDate, membership: memberView(me) };
+      return { _id: p._id, name: p.name, image: p.image, description: p.description, goal: p.goal, type: p.type, status: p.status, deliveryMode: p.deliveryMode, startDate: p.startDate, endDate: p.endDate, membership: memberView(me) };
     }),
   });
 });
