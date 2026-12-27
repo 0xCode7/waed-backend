@@ -106,9 +106,9 @@ function checkPasswordChange(req, res) {
 const recordPasswordChangeFailure = (req) => hit(`pwchange:${req.user._id}`, config().windowMs);
 const resetPasswordChangeFailures = (req) => buckets.delete(`pwchange:${req.user._id}`);
 
-// كود الاستعادة واحد لكل الحسابات: حد لكل عنوان، وحد عام يوقف التخمين الموزّع على عناوين كثيرة
-const RESET_WINDOW = 60 * 60 * 1000;
-const RESET_MAX = { ip: 5, all: 30 };
+// أكواد الاستعادة قصيرة وتخص كل الحسابات: حد لكل عنوان، وحد عام ضيق يقفل الميزة كلها يومًا كاملًا
+const RESET_WINDOW = 24 * 60 * 60 * 1000;
+const RESET_MAX = { ip: 5, all: 10 };
 function checkReset(req, res) {
   const byIp = peek(`reset:ip:${req.ip}`);
   if (byIp && byIp.count >= RESET_MAX.ip) return blocked(res, byIp);
@@ -118,7 +118,7 @@ function checkReset(req, res) {
 }
 function recordResetFailure(req) {
   hit(`reset:ip:${req.ip}`, RESET_WINDOW);
-  hit("reset:all", RESET_WINDOW);
+  return hit("reset:all", RESET_WINDOW).count === RESET_MAX.all; // true = قُفلت الآن
 }
 
 const resetAll = () => buckets.clear();

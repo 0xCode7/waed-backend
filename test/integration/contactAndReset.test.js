@@ -5,10 +5,11 @@ const { resetLimits } = require("../../utils/publicLimit");
 const Notification = require("../../models/notificationModel");
 const AuditLog = require("../../models/auditLogModel");
 
-const CODE = "1111 | 2222 | 3333"; // كود اختبار فقط
+const CODES = "1111 | 2222 | 3333"; // أكواد اختبار فقط
+const CODE = "2222";
 before(h.start);
 after(h.stop);
-beforeEach(() => { h.resetLimits(); resetLimits(); process.env.PASSWORD_RESET_CODE = CODE; });
+beforeEach(() => { h.resetLimits(); resetLimits(); process.env.PASSWORD_RESET_CODE = CODES; });
 
 let n = 0;
 const make = (role, extra = {}) => { n += 1; return h.createUser({ name: `حساب ${n}`, phone: `0101000${String(n).padStart(4, "0")}`, role, ...extra }); };
@@ -19,7 +20,7 @@ test("reset with the server code: password changes, old sessions end, owner and 
   const admin = await make("admin");
   const user = await make("parent");
   const old = await h.login(user.phone);
-  const done = await reset({ phone: user.phone, code: "١١١١-٢٢٢٢ 3333", newPassword: NEW });
+  const done = await reset({ phone: user.phone, code: " ٢٢٢٢ ", newPassword: NEW });
   assert.equal(done.status, 200);
   assert.equal(done.json.data, undefined); // لا جلسة ولا بيانات في الرد
   assert.equal((await h.api("GET", "/auth/me", { token: old.token })).status, 401);
@@ -30,7 +31,7 @@ test("reset with the server code: password changes, old sessions end, owner and 
   assert.ok(await Notification.exists({ user: admin._id, link: "/dashboard/audit" }));
   const log = await AuditLog.findOne({ action: "user.password_reset_code" }).lean();
   assert.equal(String(log.entity.id), String(user._id));
-  assert.ok(!JSON.stringify(log).includes("111122223333") && !JSON.stringify(log).includes(NEW));
+  assert.ok(!JSON.stringify(log).includes(CODE) && !JSON.stringify(log).includes(NEW));
 });
 
 test("reset clears a temporary password", async () => {
@@ -55,7 +56,7 @@ test("reset refuses admins, inactive and unknown accounts, and hides who exists 
 test("reset validates input and is closed without a strong server code", async () => {
   const user = await make("parent");
   for (const body of [{}, { phone: { $ne: null }, code: CODE, newPassword: NEW }, { phone: user.phone, code: { $ne: "" }, newPassword: NEW }, { phone: user.phone, code: CODE, newPassword: "short" }, { phone: user.phone, code: "", newPassword: NEW }]) assert.equal((await reset(body)).status, 400);
-  for (const weak of ["", "1234", "abc"]) {
+  for (const weak of ["", "123", "abc", "1111,22"]) {
     process.env.PASSWORD_RESET_CODE = weak;
     const closed = await reset({ phone: user.phone, code: weak || "x", newPassword: NEW });
     assert.equal(closed.status, 403);
@@ -65,14 +66,22 @@ test("reset validates input and is closed without a strong server code", async (
   assert.equal((await reset({ phone: user.phone, code: "undefined", newPassword: NEW })).status, 403);
 });
 
+test("any one of the codes works alone; joined or partial codes do not", async () => {
+  const user = await make("parent");
+  for (const code of ["1111", "2222", "3333"]) assert.equal((await reset({ phone: user.phone, code, newPassword: NEW })).status, 200);
+  for (const code of ["111122223333", "111", "1111 2222"]) assert.equal((await reset({ phone: user.phone, code, newPassword: NEW })).status, 400);
+});
+
 test("guessing the code is stopped per address and across addresses", async () => {
+  const admin = await make("admin");
   const user = await make("parent");
   const ip = h.nextIp();
   for (let i = 0; i < 5; i += 1) assert.equal((await reset({ phone: user.phone, code: `${i}`, newPassword: NEW }, ip)).status, 400);
   assert.equal((await reset({ phone: user.phone, code: CODE, newPassword: NEW }, ip)).status, 429);
-  for (let i = 0; i < 25; i += 1) await reset({ phone: user.phone, code: `${i}`, newPassword: NEW });
+  for (let i = 0; i < 5; i += 1) await reset({ phone: user.phone, code: `${i}`, newPassword: NEW });
   assert.equal((await reset({ phone: user.phone, code: CODE, newPassword: NEW })).status, 429);
   assert.ok((await h.login(user.phone)).token);
+  assert.equal(await Notification.countDocuments({ user: admin._id, key: /^reset_locked/ }), 1);
 });
 
 const say = (body, ip = h.nextIp()) => h.api("POST", "/site/contact-messages", { body: { name: "زائر تجريبي", phone: "01012345678", message: "عايز أعرف مواعيد الحلقات", ...body }, ip });

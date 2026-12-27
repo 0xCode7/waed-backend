@@ -46,10 +46,10 @@ async function apply({ env = process.env, file = path.join(__dirname, '../config
 
 // كود استعادة كلمة المرور: سطر واحد مستقل عن WAED Live. غير موجود أو قصير = لا تعديل
 function applyResetCode({ env = process.env, file = path.join(__dirname, '../config/.env') } = {}) {
-  const { digits, MIN_DIGITS } = require('../utils/resetCode');
+  const { parse } = require('../utils/resetCode');
   if (!env.PASSWORD_RESET_CODE) return 'skipped';
-  const code = digits(env.PASSWORD_RESET_CODE);
-  if (code.length < MIN_DIGITS) return 'too short';
+  const code = parse(env.PASSWORD_RESET_CODE).join(',');
+  if (!code) return 'too short';
   const before = fs.readFileSync(file, 'utf8');
   const lines = before.split('\n').filter((l) => !l.startsWith('PASSWORD_RESET_CODE='));
   while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
