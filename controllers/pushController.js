@@ -3,6 +3,7 @@ const PushSubscription = require("../models/pushSubscriptionModel");
 const catchAsync = require("../utils/catchAsync");
 const AppError = require("../utils/appError");
 const push = require("../utils/webPush");
+const devices = require("../utils/deviceInbox");
 
 exports.config = catchAsync(async (req, res) => {
   // device: إعدادات هذا الجهاز (عند تمرير endpoint يخص المستخدم نفسه)
@@ -56,4 +57,28 @@ exports.unsubscribe = catchAsync(async (req, res) => {
   if (endpoint) await PushSubscription.deleteOne({ endpoint, user: req.user._id });
   else await PushSubscription.deleteMany({ user: req.user._id });
   res.json({ success: true });
+});
+
+// ===== تطبيق الهاتف =====
+const deviceToken = (req) => {
+  const token = req.get("x-device-token");
+  if (typeof token !== "string" || !/^[\w-]{43}$/.test(token)) throw new AppError("رمز الجهاز غير صالح", 401);
+  return token;
+};
+
+exports.registerDevice = catchAsync(async (req, res) => {
+  res.status(201).json({ success: true, data: { token: await devices.register(req.user, { preview: req.body?.preview === true }) } });
+});
+
+exports.removeDevice = catchAsync(async (req, res) => {
+  await devices.revoke(deviceToken(req));
+  res.json({ success: true });
+});
+
+// GET /push/device/inbox?since=<ms> — now يُرسل كما هو في الطلب التالي
+exports.deviceInbox = catchAsync(async (req, res) => {
+  const now = new Date();
+  const items = await devices.inbox(deviceToken(req), req.query.since, now);
+  if (!items) throw new AppError("رمز الجهاز غير صالح", 401);
+  res.set("Cache-Control", "no-store").json({ success: true, now: now.getTime(), data: items });
 });

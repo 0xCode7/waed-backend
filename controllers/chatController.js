@@ -12,6 +12,8 @@ const AppError = require("../utils/appError");
 const audit = require("../utils/audit");
 const { notify } = require("../utils/notify");
 const events = require("../utils/chatEvents");
+const { messageCategory, memberMuted } = require("../utils/chatCategory");
+const { REACTIONS, reactionsView } = require("../utils/reactions");
 const storage = require("../utils/chatStorage");
 const { sniff, mp4Duration, safeName, LIMITS, BLOCKED_EXT, EXT, MB } = require("../utils/fileType");
 const access = require("../utils/chatAccess");
@@ -75,6 +77,7 @@ function messageView(m) {
       deleted: Boolean(reply.deletedAt),
     } : null,
     deleted,
+    reactions: deleted ? [] : reactionsView(m.reactions),
     clientKey: m.clientKey,
     createdAt: m.createdAt,
   };
@@ -89,8 +92,6 @@ async function unreadCount(conversationId, member) {
   return Message.countDocuments({ conversation: conversationId, createdAt: { $gt: member.lastReadAt }, sender: { $ne: member.user }, deletedAt: null });
 }
 
-const memberMuted = (member, now = Date.now()) => Boolean(member?.muteForever || (member?.mutedUntil && new Date(member.mutedUntil).getTime() > now));
-const messageCategory = (conversation) => (conversation.type === "direct" ? "directMessages" : conversation.program ? "programMessages" : "halaqaMessages");
 
 async function conversationView(conversation, member, user, { withUnread = true } = {}) {
   const base = {
@@ -310,6 +311,39 @@ exports.sendMessage = catchAsync(async (req, res) => {
   const recipients = await notifyRecipients(conversation, { id: view.id, text, attachmentKind: attachment?.kind }, req.user);
   events.publish([...recipients, req.user._id], "message", { conversationId: conversation._id, message: view, category: messageCategory(conversation) });
   res.status(201).json({ success: true, data: view });
+});
+
+// PUT /api/chat/messages/:id/reaction { emoji } — تفاعل واحد لكل عضو؛ null يزيله
+exports.reactToMessage = catchAsync(async (req, res) => {
+  const emoji = req.body?.emoji ?? null;
+  if (emoji !== null && !REACTIONS.includes(emoji)) throw new AppError("التفاعل غير متاح", 400);
+  const id = objectId(req.params.id, "الرسالة غير صحيحة");
+  const message = await Message.findById(id).select("conversation sender deletedAt").lean();
+  if (!message) throw new AppError("الرسالة غير موجودة", 404);
+  const { conversation } = await access.accessConversation(req.user, message.conversation);
+  const state = await access.sendState(req.user, conversation);
+  if (!state.canSend) throw new AppError(state.reason, 403);
+  if (message.deletedAt) throw new AppError("تم حذف هذه الرسالة", 400);
+  limit(`react:${req.user._id}`, 60, 60 * 1000);
+  // خطوة واحدة ذرية: ضغطات متزامنة لا تضيف تفاعلين لنفس العضو
+  const others = { $filter: { input: { $ifNull: ["$reactions", []] }, cond: { $ne: ["$$this.user", req.user._id] } } };
+  const updated = await Message.findOneAndUpdate({ _id: id, deletedAt: null }, [
+    { $set: { reactions: { $concatArrays: [others, emoji ? [{ user: req.user._id, emoji: { $literal: emoji } }] : []] } } },
+  ], { returnDocument: "after", updatePipeline: true }).select("reactions").lean();
+  if (!updated) throw new AppError("تم حذف هذه الرسالة", 400);
+  const reactions = reactionsView(updated.reactions);
+  const members = await Member.find({ conversation: conversation._id, active: true }).lean();
+  events.publish(members.map((m) => m.user), "reaction", { conversationId: conversation._id, messageId: id, reactions });
+  const owner = members.find((m) => sid(m.user) === sid(message.sender));
+  if (emoji && owner && sid(owner.user) !== sid(req.user._id)) {
+    await notify([{
+      user: owner.user, type: "message", key: `message:${conversation._id}:reaction:${id}:${req.user._id}`,
+      title: `${req.user.name} تفاعل مع رسالتك ${emoji}`, body: conversation.type === "direct" ? "" : conversation.title,
+      link: `/dashboard/messages/${conversation._id}`,
+      push: { sender: req.user.name, action: `تفاعل مع رسالتك ${emoji}`, tag: `reaction-${id}`, category: messageCategory(conversation), suppressed: memberMuted(owner) },
+    }]);
+  }
+  res.json({ success: true, data: { reactions } });
 });
 
 exports.markRead = catchAsync(async (req, res) => {
