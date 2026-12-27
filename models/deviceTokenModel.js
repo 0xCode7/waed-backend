@@ -8,6 +8,8 @@ const deviceTokenSchema = new mongoose.Schema({
   tokenVersion: { type: Number, default: 0 },
   // نص الرسالة على شاشة القفل (مغلق افتراضيًا)
   preview: { type: Boolean, default: false },
+  // عنوان الجهاز في Firebase (أندرويد فقط)، لإيقاظ التطبيق عند إشعار جديد
+  pushToken: { type: String, default: undefined },
   lastSeenAt: { type: Date, default: Date.now, expires: 60 * 60 * 24 * 90 },
 }, { timestamps: { createdAt: true, updatedAt: false } });
 

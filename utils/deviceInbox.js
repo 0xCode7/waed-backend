@@ -24,6 +24,13 @@ async function register(user, { preview = false } = {}) {
   return token;
 }
 
+// عنوان Firebase لهاتف واحد يخص رمزًا واحدًا: تبديل الحساب ينقله
+async function link(token, pushToken) {
+  const device = await DeviceToken.findOneAndUpdate({ tokenHash: hash(token) }, { pushToken }).select("_id").lean();
+  if (device) await DeviceToken.updateMany({ pushToken, _id: { $ne: device._id } }, { $unset: { pushToken: 1 } });
+  return Boolean(device);
+}
+
 const revoke = (token) => DeviceToken.deleteOne({ tokenHash: hash(token) });
 
 // يرجع null لو الرمز لم يعد صالحًا (خروج، تغيير كلمة المرور، إيقاف الحساب)
@@ -64,4 +71,4 @@ async function inbox(token, since, now = new Date()) {
   return result;
 }
 
-module.exports = { register, revoke, inbox };
+module.exports = { register, link, revoke, inbox };

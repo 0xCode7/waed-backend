@@ -45,7 +45,10 @@ async function notify(entries, { throwOnError = false } = {}) {
     // نمرر الإدخال الأصلي (مع بيانات push المنظمة) — لا تُحفظ في الإشعار نفسه
     const fresh = Object.keys(result.upsertedIds || {}).map((index) => activeList[Number(index)]);
     const pushable = fresh.filter((entry) => !entry.push?.suppressed);
-    if (pushable.length) require("./webPush").sendForEntries(pushable).catch(() => {});
+    if (pushable.length) {
+      require("./webPush").sendForEntries(pushable).catch(() => {});
+      require("./fcm").wake(pushable);
+    }
     return result.upsertedCount || 0;
   } catch (error) {
     console.error("[notify] failed:", error.message);

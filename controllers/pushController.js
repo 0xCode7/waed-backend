@@ -70,6 +70,14 @@ exports.registerDevice = catchAsync(async (req, res) => {
   res.status(201).json({ success: true, data: { token: await devices.register(req.user, { preview: req.body?.preview === true }) } });
 });
 
+// PUT /push/device/push-token { token } — عنوان الهاتف في Firebase
+exports.linkDevice = catchAsync(async (req, res) => {
+  const token = req.body?.token;
+  if (typeof token !== "string" || !/^[\w:-]{20,1000}$/.test(token)) throw new AppError("عنوان الجهاز غير صالح", 400);
+  if (!(await devices.link(deviceToken(req), token))) throw new AppError("رمز الجهاز غير صالح", 401);
+  res.json({ success: true });
+});
+
 exports.removeDevice = catchAsync(async (req, res) => {
   await devices.revoke(deviceToken(req));
   res.json({ success: true });

@@ -44,25 +44,38 @@ async function apply({ env = process.env, file = path.join(__dirname, '../config
   return 'updated';
 }
 
+function setLine(file, key, value, backup) {
+  const before = fs.readFileSync(file, 'utf8');
+  const lines = before.split('\n').filter((l) => !l.startsWith(`${key}=`));
+  while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
+  const after = `${[...lines, `${key}=${value}`].join('\n')}\n`;
+  if (after === before) return 'unchanged';
+  fs.writeFileSync(`${file}.${backup}.env`, before, { mode: 0o600 });
+  fs.writeFileSync(file, after);
+  return 'updated';
+}
+
 // كود استعادة كلمة المرور: سطر واحد مستقل عن WAED Live. غير موجود أو قصير = لا تعديل
 function applyResetCode({ env = process.env, file = path.join(__dirname, '../config/.env') } = {}) {
   const { parse } = require('../utils/resetCode');
   if (!env.PASSWORD_RESET_CODE) return 'skipped';
   const code = parse(env.PASSWORD_RESET_CODE).join(',');
   if (!code) return 'too short';
-  const before = fs.readFileSync(file, 'utf8');
-  const lines = before.split('\n').filter((l) => !l.startsWith('PASSWORD_RESET_CODE='));
-  while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
-  const after = `${[...lines, `PASSWORD_RESET_CODE=${code}`].join('\n')}\n`;
-  if (after === before) return 'unchanged';
-  fs.writeFileSync(`${file}.before-reset.env`, before, { mode: 0o600 });
-  fs.writeFileSync(file, after);
-  return 'updated';
+  return setLine(file, 'PASSWORD_RESET_CODE', code, 'before-reset');
 }
 
-module.exports = { apply, applyResetCode, valuesFrom, merge };
+// مفتاح Firebase لإشعارات أندرويد (base64 من خطوة النشر). غير موجود أو غير صحيح = لا تعديل
+function applyFcm({ env = process.env, file = path.join(__dirname, '../config/.env') } = {}) {
+  const value = env.FCM_SERVICE_ACCOUNT_B64;
+  if (!value) return 'skipped';
+  if (!/^[\w+/=]+$/.test(value) || !require('../utils/fcm').parse(value)) return 'invalid';
+  return setLine(file, 'FCM_SERVICE_ACCOUNT_B64', value, 'before-fcm');
+}
+
+module.exports = { apply, applyResetCode, applyFcm, valuesFrom, merge };
 if (require.main === module) {
   try { console.log(`[reset-code] ${applyResetCode()}`); } catch (e) { console.log(`[reset-code] failed: ${e.code || 'error'}`); }
+  try { console.log(`[fcm] ${applyFcm()}`); } catch (e) { console.log(`[fcm] failed: ${e.code || 'error'}`); }
   apply().then((r) => { console.log(`[live-env] ${r}`); process.exit(0); })
     .catch((e) => { console.log(`[live-env] failed: ${e.code || 'error'}`); process.exit(0); });
 }
