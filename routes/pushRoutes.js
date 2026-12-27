@@ -7,6 +7,7 @@ const router = express.Router();
 router.post("/unsubscribe", auth.protectAllowingPasswordChange, push.unsubscribe);
 // التطبيق في الخلفية: رمز الجهاز وحده، بلا جلسة
 router.get("/device/inbox", push.deviceInbox);
+router.put("/device/push-token", push.linkDevice);
 router.delete("/device", push.removeDevice);
 router.use(auth.protect);
 router.post("/device", push.registerDevice);

@@ -49,6 +49,14 @@ jobs:
       group: deploy-backend
       cancel-in-progress: false
     steps:
+      # مفتاح Firebase متعدد الأسطر: نتحقق منه وننقل الحقول المطلوبة فقط في سطر واحد
+      - name: Prepare the Firebase key
+        env: { FCM_SERVICE_ACCOUNT: '${{ secrets.FCM_SERVICE_ACCOUNT }}' }
+        run: |
+          [ -n "$FCM_SERVICE_ACCOUNT" ] || { echo "Firebase key is not set"; exit 0; }
+          V=$(node -e 'const { project_id, client_email, private_key } = JSON.parse(process.env.FCM_SERVICE_ACCOUNT); if (!project_id || !client_email || !private_key) throw 0; process.stdout.write(Buffer.from(JSON.stringify({ project_id, client_email, private_key })).toString("base64"))' 2>/dev/null) || { echo "::warning::FCM_SERVICE_ACCOUNT is not a valid service account JSON"; exit 0; }
+          echo "::add-mask::$V"
+          echo "FCM_SERVICE_ACCOUNT_B64=$V" >> "$GITHUB_ENV"
       - name: Deploy to VPS
         uses: appleboy/ssh-action@v1.2.0
         env:
@@ -61,7 +69,7 @@ jobs:
           # كود استعادة كلمة المرور (اختياري): بدونه الميزة مقفولة
           PASSWORD_RESET_CODE: ${{ secrets.PASSWORD_RESET_CODE }}
         with:
-          envs: LIVEKIT_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,LIVE_AUDIENCE,PASSWORD_RESET_CODE
+          envs: LIVEKIT_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,LIVE_AUDIENCE,PASSWORD_RESET_CODE,FCM_SERVICE_ACCOUNT_B64
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
@@ -86,7 +94,7 @@ jobs:
             [ "$available_kb" -ge 800000 ] || { echo "Insufficient VPS space for persistent Mushaf cache: ${available_kb}KB" >&2; exit 1; }
             node scripts/applyLiveEnv.js
             # config/.env هو المصدر الوحيد لهذه القيم (وإلا تتجاهل العملية أي تعديل لاحق عليه)
-            unset LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET LIVE_AUDIENCE PASSWORD_RESET_CODE
+            unset LIVEKIT_URL LIVEKIT_API_KEY LIVEKIT_API_SECRET LIVE_AUDIENCE PASSWORD_RESET_CODE FCM_SERVICE_ACCOUNT_B64
             pm2 restart waed-api --update-env
             pm2 save
             # تحقق أن الـAPI رجع يرد بعد إعادة التشغيل (يتصل بقاعدة البيانات قبل الاستماع فيحتاج ثواني).

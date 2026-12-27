@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs'); const os = require('os'); const path = require('path');
-const { apply, applyResetCode } = require('../scripts/applyLiveEnv');
+const { apply, applyResetCode, applyFcm } = require('../scripts/applyLiveEnv');
 
 const ENV = { LIVEKIT_URL: 'wss://demo.livekit.cloud/', LIVEKIT_API_KEY: 'APIdemo', LIVEKIT_API_SECRET: 'demoSecret123', LIVE_AUDIENCE: 'all' };
 const make = (text) => { const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'live-env-')), '.env'); fs.writeFileSync(f, text); return f; };
@@ -34,4 +34,16 @@ test('reset code: normalized, independent of the live settings, never shortened'
   assert.equal(applyResetCode({ env: { PASSWORD_RESET_CODE: '1111 | 2222 | 3333' }, file }), 'updated');
   assert.equal(fs.readFileSync(file, 'utf8'), 'PORT=3000\nPASSWORD_RESET_CODE=1111,2222,3333\n');
   assert.equal(applyResetCode({ env: { PASSWORD_RESET_CODE: '1111,2222,3333' }, file }), 'unchanged');
+});
+
+test('firebase key: one valid line or no change at all', () => {
+  const file = make('PORT=3000\n');
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
+  const good = b64({ project_id: 'demo', client_email: 'a@demo.iam.gserviceaccount.com', private_key: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n' });
+  assert.equal(applyFcm({ env: {}, file }), 'skipped');
+  for (const bad of ['{}', b64({}), b64({ project_id: 'demo' }), `${good}\nX=1`]) assert.equal(applyFcm({ env: { FCM_SERVICE_ACCOUNT_B64: bad }, file }), 'invalid');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'PORT=3000\n');
+  assert.equal(applyFcm({ env: { FCM_SERVICE_ACCOUNT_B64: good }, file }), 'updated');
+  assert.equal(fs.readFileSync(file, 'utf8'), `PORT=3000\nFCM_SERVICE_ACCOUNT_B64=${good}\n`);
+  assert.equal(applyFcm({ env: { FCM_SERVICE_ACCOUNT_B64: good }, file }), 'unchanged');
 });
