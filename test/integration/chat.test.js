@@ -221,6 +221,46 @@ describe("messages", () => {
     await User.updateOne({ _id: ctx.t2._id }, { $inc: { tokenVersion: -1 } });
   });
 
+  test("receipts: sent, delivered by app or device, read; who saw it is for the sender only", async () => {
+    const message = (await send(ctx.P1, ctx.room1, "رسالة لمتابعة القراءة")).json.data;
+    const details = async () => (await api("GET", `/chat/messages/${message.id}/receipts`, ctx.P1)).json.data;
+    const ids = (list) => list.map((x) => String(x.id));
+    const first = await details();
+    const total = first.pending.length;
+    assert.ok(total >= 3 && !first.read.length && !first.delivered.length, JSON.stringify(first));
+    assert.ok(!ids(first.pending).includes(String(ctx.p4._id)), "suspended account not counted");
+    assert.ok(!ids(first.pending).includes(String(ctx.p1._id)), "sender not counted");
+
+    ok(await api("POST", "/chat/delivered", ctx.T1));
+    assert.deepEqual(ids((await details()).delivered), [String(ctx.t1._id)]);
+
+    const { token } = (await api("POST", "/push/device", ctx.P3)).json.data;
+    const inbox = await fetch(`${base()}/push/device/inbox?since=0`, { headers: { "X-Device-Token": token, "X-Forwarded-For": "10.250.0.9" } });
+    assert.equal(inbox.status, 200);
+    assert.equal((await details()).delivered.length, 2, "a phone notification counts as delivered");
+
+    ok(await api("POST", `/chat/conversations/${ctx.room1}/read`, ctx.T1));
+    const after = await details();
+    assert.deepEqual(ids(after.read), [String(ctx.t1._id)]);
+    assert.equal(after.read.length + after.delivered.length + after.pending.length, total);
+    const summary = async () => (await api("GET", `/chat/conversations/${ctx.room1}/receipts`, ctx.P1)).json.data;
+    assert.ok(!(new Date((await summary()).readAt || 0) >= new Date(message.createdAt)), "not read by everyone yet");
+    await Member.updateMany({ conversation: ctx.room1, active: true }, { lastReadAt: new Date() });
+    assert.ok(new Date((await summary()).readAt) >= new Date(message.createdAt), "read by everyone");
+    assert.ok((await api("GET", `/chat/conversations/${ctx.room1}`, ctx.P1)).json.data.receipts.readAt);
+
+    assert.equal((await api("GET", `/chat/messages/${message.id}/receipts`, ctx.T1)).status, 403, "other member");
+    assert.equal((await api("GET", `/chat/messages/${message.id}/receipts`, ctx.P2)).status, 404, "outsider");
+    assert.equal((await api("GET", `/chat/conversations/${ctx.room1}/receipts`, ctx.P2)).status, 404);
+    assert.equal((await api("POST", "/chat/delivered", ctx.ST)).status, 403, "student");
+  });
+
+  test("the iPhone app origin may call the API; other app origins may not", async () => {
+    const allowed = async (origin) => (await fetch(`${base()}/chat/stream`, { method: "OPTIONS", headers: { Origin: origin, "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization" } })).headers.get("access-control-allow-origin");
+    assert.equal(await allowed("capacitor://waed.site"), "capacitor://waed.site");
+    assert.equal(await allowed("capacitor://localhost"), null);
+  });
+
   test("sender cannot be spoofed and clientKey prevents duplicates", async () => {
     const res = await send(ctx.P1, ctx.room1, "رسالة بمفتاح", { sender: String(ctx.t1._id), senderName: "المعلم الأول", clientKey: "key-0001-abcd" });
     ok(res, 201);
@@ -548,6 +588,12 @@ describe("real-time stream", () => {
       await new Promise((r) => setTimeout(r, 100));
       ok(await send(ctx.P1, ctx.room1, "رسالة فورية للمعلم"), 201);
       await new Promise((r) => setTimeout(r, 300));
+      const mine = open(ctx.P1);
+      await mine.ready;
+      ok(await api("POST", "/chat/delivered", ctx.T1));
+      await new Promise((r) => setTimeout(r, 300));
+      mine.close();
+      assert.match(mine.received.join(""), /event: delivered/, "sender sees the second tick live");
     } finally {
       teacher.close(); outsider.close();
     }

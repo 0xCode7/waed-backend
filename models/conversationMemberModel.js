@@ -17,6 +17,8 @@ const memberSchema = new mongoose.Schema({
   removedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   // آخر قراءة: كل رسالة بعده (من غير المستخدم) غير مقروءة
   lastReadAt: { type: Date, default: () => new Date() },
+  // آخر وصول لجهاز العضو (✓✓). فارغ في العضويات القديمة: القراءة تكفي دليلًا على الوصول
+  lastDeliveredAt: { type: Date, default: null },
   mutedUntil: { type: Date, default: null },
   muteForever: { type: Boolean, default: false },
 }, { timestamps: true });

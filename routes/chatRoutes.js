@@ -10,6 +10,7 @@ router.use(auth.protect);
 router.get("/stream", chat.stream);
 router.get("/conversations", chat.listConversations);
 router.get("/unread", chat.unreadTotal);
+router.post("/delivered", chat.markDelivered);
 router.get("/contacts", chat.listContacts);
 router.post("/direct", chat.openDirect);
 router.get("/conversations/:id", chat.getConversation);
@@ -17,11 +18,13 @@ router.get("/conversations/:id/messages", chat.listMessages);
 router.post("/conversations/:id/messages", chat.sendMessage);
 router.get("/conversations/:id/search", chat.searchMessages);
 router.post("/conversations/:id/read", chat.markRead);
+router.get("/conversations/:id/receipts", chat.conversationReceipts);
 router.patch("/conversations/:id/mute", chat.muteConversation);
 // الملف يُرسل كجسم خام (بدون multipart) — الحد الأعلى العام هنا، والحد الفعلي لكل نوع في الـcontroller
 router.post("/conversations/:id/attachments", express.raw({ type: () => true, limit: "31mb" }), chat.uploadAttachment);
 router.get("/attachments/:id", chat.downloadAttachment);
 router.delete("/messages/:id", chat.deleteMessage);
+router.get("/messages/:id/receipts", chat.messageReceipts);
 router.put("/messages/:id/reaction", chat.reactToMessage);
 
 router.use("/admin", auth.allowTo("admin"));

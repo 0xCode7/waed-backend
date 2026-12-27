@@ -7,6 +7,7 @@ const Member = require("../models/conversationMemberModel");
 const User = require("../models/userModel");
 const preferences = require("./notificationPreferences");
 const { CATEGORY, safeLink } = require("./webPush");
+const receipts = require("./chatReceipts");
 const { messageCategory, memberMuted } = require("./chatCategory");
 
 const MAX_DEVICES = 5;
@@ -46,7 +47,7 @@ async function inbox(token, since, now = new Date()) {
   const conversation = new Map(conversations.map((c) => [String(c._id), c]));
   const member = new Map(members.map((m) => [String(m.conversation), m]));
   const tags = new Set();
-  return items.filter((item) => {
+  const result = items.filter((item) => {
     const id = conversationOf(item);
     if (id && (!member.has(id) || memberMuted(member.get(id)))) return false;
     return preferences.allows(prefs.get(String(device.user)), { type: item.type, push: id ? { category: messageCategory(conversation.get(id)) } : null }, now);
@@ -58,6 +59,9 @@ async function inbox(token, since, now = new Date()) {
     return { id: String(item._id), tag: id ? `msg-${id}` : String(item._id), title: `واعد — ${category}`, body: text, link: safeLink(item.link), at: item.createdAt.getTime() };
   // أحدث إشعار لكل محادثة يكفي
   }).filter((item) => !tags.has(item.tag) && tags.add(item.tag)).slice(0, MAX_ITEMS);
+  const reached = result.filter((x) => x.tag.startsWith("msg-")).map((x) => x.tag.slice(4));
+  if (reached.length) await receipts.deliver(device.user, reached, now);
+  return result;
 }
 
 module.exports = { register, revoke, inbox };
