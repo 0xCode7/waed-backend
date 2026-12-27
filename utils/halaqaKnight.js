@@ -13,6 +13,10 @@ function parseMinScore(value) {
   return n;
 }
 
+// المواظبة والفجر بيتحسبوا لوحدهم؛ الطالب ما يتقترحش قبل ما المعلم يسجل له تسميع أو تقييم
+const AUTOMATIC_ITEMS = ["punctuality", "fajr"];
+const ratedTotal = (daily) => (daily?.items?.some((item) => !AUTOMATIC_ITEMS.includes(item.key) && !item.missing) ? daily.total : null);
+
 // rows = [{ student, attendance, total }] → صاحب (أو أصحاب) أعلى مجموع بشرط الحد الأدنى
 function suggestKnights(rows, minScore = null) {
   const floor = Math.max(1, minScore || 1);
@@ -31,4 +35,4 @@ function effectiveKnights(session, rows, fallback) {
   return fallback(rows);
 }
 
-module.exports = { MAX_TOTAL, MAX_KNIGHTS, parseMinScore, suggestKnights, effectiveKnights };
+module.exports = { MAX_TOTAL, MAX_KNIGHTS, parseMinScore, ratedTotal, suggestKnights, effectiveKnights };

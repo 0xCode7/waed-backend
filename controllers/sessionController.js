@@ -212,7 +212,7 @@ async function postKnightCard(session, halaqa, user, { onlyIfExists = false } = 
 // اقتراح الفارس + اختيار المعلم، للعرض في صفحة الجلسة
 function knightView(session, halaqa, students) {
   const rows = students.filter((row) => row.record).map((row) => ({
-    student: String(row.student._id), attendance: row.record.attendance, total: row.daily?.total ?? null,
+    student: String(row.student._id), attendance: row.record.attendance, total: knights.ratedTotal(row.daily),
   }));
   return {
     minScore: halaqa.knightMinScore ?? null,
