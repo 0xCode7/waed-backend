@@ -8,6 +8,7 @@ const { protectAllowingPasswordChange } = authController;
 
 router.post("/login", authController.login);
 router.post("/reset-password", authController.resetPassword);
+router.post("/reset-password/check", authController.checkResetCode);
 router.post("/refresh-token", limitRefresh, authController.refreshToken);
 // المسارات دي متاحة حتى لو كلمة المرور المؤقتة لسه ما اتغيرتش
 router.get("/me", protectAllowingPasswordChange, authController.me);

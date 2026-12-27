@@ -208,15 +208,13 @@ exports.changePassword = catchAsync(async (req, res) => {
   });
 });
 
-// POST /api/auth/reset-password { phone, code, newPassword } (بدون دخول)
+// الكود ثم الحساب، لخطوتي الاستعادة. يرجع null لو رُدّ على الطلب بحد المحاولات.
 // حسابات الإدارة مستثناة: كود واحد لكل الحسابات لا يفتح لوحة الإدارة نفسها.
-exports.resetPassword = catchAsync(async (req, res) => {
-  if (!resetCode.enabled()) throw new AppError("استعادة كلمة المرور بالكود غير مفعّلة حاليًا. تواصل مع إدارة المركز", 403, "RESET_DISABLED");
-  const { phone, code, newPassword } = req.body || {};
+async function accountForReset(req, res) {
+  const { phone, code } = req.body || {};
   if (!isString(phone, LIMITS.phone)) throw new AppError("أدخل رقم الهاتف أو كود الطالب", 400);
   if (!isString(code, 64)) throw new AppError("أدخل كود الاستعادة", 400);
-  assertPassword(newPassword, "كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف");
-  if (limiter.checkReset(req, res)) return;
+  if (limiter.checkReset(req, res)) return null;
   // الكود أولًا: من لا يملكه لا يعرف هل الرقم مسجل أم لا
   if (!resetCode.matches(code)) {
     if (limiter.recordResetFailure(req)) {
@@ -226,9 +224,29 @@ exports.resetPassword = catchAsync(async (req, res) => {
     throw new AppError("كود الاستعادة غير صحيح", 400, "RESET_CODE_INVALID");
   }
   const user = await findByPhone(phone);
-  if (!user) throw new AppError("لا يوجد حساب بهذا الرقم", 404);
-  if (user.role === "admin") throw new AppError("كلمة مرور حسابات الإدارة لا تُغيَّر بهذا الكود", 403);
-  if (!user.active) throw new AppError("هذا الحساب غير مفعل. تواصل مع إدارة المركز.", 403);
+  if (!user) throw new AppError("لا يوجد حساب بهذا الرقم", 404, "RESET_ACCOUNT");
+  if (user.role === "admin") throw new AppError("كلمة مرور حسابات الإدارة لا تُغيَّر بهذا الكود", 403, "RESET_ACCOUNT");
+  if (!user.active) throw new AppError("هذا الحساب غير مفعل. تواصل مع إدارة المركز.", 403, "RESET_ACCOUNT");
+  return user;
+}
+const assertResetEnabled = () => {
+  if (!resetCode.enabled()) throw new AppError("استعادة كلمة المرور بالكود غير مفعّلة حاليًا. تواصل مع إدارة المركز", 403, "RESET_DISABLED");
+};
+
+// POST /api/auth/reset-password/check { phone, code } (بدون دخول): شاشة الكود، قبل كتابة كلمة المرور الجديدة.
+// لا تغيّر شيئًا ولا تفتح جلسة؛ الحفظ يتحقق من الكود مرة أخرى.
+exports.checkResetCode = catchAsync(async (req, res) => {
+  assertResetEnabled();
+  if (await accountForReset(req, res)) res.json({ success: true });
+});
+
+// POST /api/auth/reset-password { phone, code, newPassword } (بدون دخول)
+exports.resetPassword = catchAsync(async (req, res) => {
+  assertResetEnabled();
+  const { phone, newPassword } = req.body || {};
+  assertPassword(newPassword, "كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف");
+  const user = await accountForReset(req, res);
+  if (!user) return;
 
   user.password = newPassword;
   user.mustChangePassword = false;
