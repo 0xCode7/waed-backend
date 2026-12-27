@@ -2,6 +2,7 @@ const express = require("express");
 const auth = require("../controllers/authController");
 const site = require("../controllers/siteController");
 const initiatives = require("../controllers/publicInitiativeController");
+const contact = require("../controllers/contactController");
 
 const router = express.Router();
 const manage = [auth.protect, auth.allowPermission("site_content")];
@@ -11,6 +12,7 @@ router.get("/public", site.getPublic);
 router.get("/media/:id", site.getMedia);
 router.post("/join-requests", site.createJoinRequest);
 router.post("/join-requests/track", site.trackJoinRequest);
+router.post("/contact-messages", contact.create);
 router.get("/initiatives/:id", initiatives.get);
 router.post("/initiatives/:id/join", initiatives.join);
 router.post("/initiatives/:id/checkin", initiatives.checkin);
@@ -23,5 +25,7 @@ router.get("/join-requests", ...manage, site.listJoinRequests);
 router.get("/join-requests/:id/placement", ...manage, site.joinPlacement);
 router.post("/join-requests/:id/enroll", ...manage, site.enrollJoinRequest);
 router.patch("/join-requests/:id", ...manage, site.updateJoinRequest);
+router.get("/contact-messages", ...manage, contact.list);
+router.patch("/contact-messages/:id", ...manage, contact.update);
 
 module.exports = router;

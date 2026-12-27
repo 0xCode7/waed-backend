@@ -1,4 +1,4 @@
-// يُشغَّل أثناء النشر: ينقل إعدادات WAED Live من GitHub Secrets إلى config/.env على الخادم.
+// يُشغَّل أثناء النشر: ينقل إعدادات WAED Live وكود استعادة كلمة المرور من GitHub Secrets إلى config/.env على الخادم.
 // - يلمس أسطر الميزة فقط، ولا يطبع أي قيمة. نسخة احتياطية قبل أي تعديل.
 // - القيم غير مكتملة أو المفاتيح مرفوضة = لا تعديل، ويكمل النشر بشكل طبيعي.
 // - LIVE_AUDIENCE من ملف النشر: all = لكل المستخدمين، trial = لحسابات LIVE_TRIAL_USERS الموجودة على الخادم فقط.
@@ -44,8 +44,25 @@ async function apply({ env = process.env, file = path.join(__dirname, '../config
   return 'updated';
 }
 
-module.exports = { apply, valuesFrom, merge };
+// كود استعادة كلمة المرور: سطر واحد مستقل عن WAED Live. غير موجود أو قصير = لا تعديل
+function applyResetCode({ env = process.env, file = path.join(__dirname, '../config/.env') } = {}) {
+  const { digits, MIN_DIGITS } = require('../utils/resetCode');
+  if (!env.PASSWORD_RESET_CODE) return 'skipped';
+  const code = digits(env.PASSWORD_RESET_CODE);
+  if (code.length < MIN_DIGITS) return 'too short';
+  const before = fs.readFileSync(file, 'utf8');
+  const lines = before.split('\n').filter((l) => !l.startsWith('PASSWORD_RESET_CODE='));
+  while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
+  const after = `${[...lines, `PASSWORD_RESET_CODE=${code}`].join('\n')}\n`;
+  if (after === before) return 'unchanged';
+  fs.writeFileSync(`${file}.before-reset.env`, before, { mode: 0o600 });
+  fs.writeFileSync(file, after);
+  return 'updated';
+}
+
+module.exports = { apply, applyResetCode, valuesFrom, merge };
 if (require.main === module) {
+  try { console.log(`[reset-code] ${applyResetCode()}`); } catch (e) { console.log(`[reset-code] failed: ${e.code || 'error'}`); }
   apply().then((r) => { console.log(`[live-env] ${r}`); process.exit(0); })
     .catch((e) => { console.log(`[live-env] failed: ${e.code || 'error'}`); process.exit(0); });
 }
