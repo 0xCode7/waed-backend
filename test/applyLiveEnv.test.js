@@ -30,8 +30,8 @@ test('live env: missing, malformed or rejected values change nothing', async () 
 test('reset code: normalized, independent of the live settings, never shortened', () => {
   const file = make('PORT=3000\nPASSWORD_RESET_CODE=1\n');
   assert.equal(applyResetCode({ env: {}, file }), 'skipped');
-  assert.equal(applyResetCode({ env: { PASSWORD_RESET_CODE: '12 34' }, file }), 'too short');
+  assert.equal(applyResetCode({ env: { PASSWORD_RESET_CODE: '1111 22' }, file }), 'too short');
   assert.equal(applyResetCode({ env: { PASSWORD_RESET_CODE: '1111 | 2222 | 3333' }, file }), 'updated');
-  assert.equal(fs.readFileSync(file, 'utf8'), 'PORT=3000\nPASSWORD_RESET_CODE=111122223333\n');
-  assert.equal(applyResetCode({ env: { PASSWORD_RESET_CODE: '111122223333' }, file }), 'unchanged');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'PORT=3000\nPASSWORD_RESET_CODE=1111,2222,3333\n');
+  assert.equal(applyResetCode({ env: { PASSWORD_RESET_CODE: '1111,2222,3333' }, file }), 'unchanged');
 });

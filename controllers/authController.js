@@ -219,7 +219,10 @@ exports.resetPassword = catchAsync(async (req, res) => {
   if (limiter.checkReset(req, res)) return;
   // الكود أولًا: من لا يملكه لا يعرف هل الرقم مسجل أم لا
   if (!resetCode.matches(code)) {
-    limiter.recordResetFailure(req);
+    if (limiter.recordResetFailure(req)) {
+      const admins = await User.find({ role: "admin", active: true }).select("_id").lean();
+      await notify(admins.map((admin) => ({ user: admin._id, type: "account", key: `reset_locked:${Date.now()}`, title: "محاولات كثيرة لتخمين كود الاستعادة", body: "أُقفلت استعادة كلمة المرور ٢٤ ساعة. إن لم تكن المحاولات منكم، غيّروا الأكواد.", link: "/dashboard/audit" })));
+    }
     throw new AppError("كود الاستعادة غير صحيح", 400, "RESET_CODE_INVALID");
   }
   const user = await findByPhone(phone);
