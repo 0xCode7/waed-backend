@@ -72,6 +72,29 @@ test("any one of the codes works alone; joined or partial codes do not", async (
   for (const code of ["111122223333", "111", "1111 2222"]) assert.equal((await reset({ phone: user.phone, code, newPassword: NEW })).status, 400);
 });
 
+test("the code step checks the code and the account without changing anything", async () => {
+  const check = (body, ip = h.nextIp()) => h.api("POST", "/auth/reset-password/check", { body, ip });
+  const user = await make("parent");
+  const admin = await make("admin");
+  const ok = await check({ phone: user.phone, code: "٣٣٣٣" });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json, { success: true });
+  assert.ok((await h.login(user.phone)).token); // كلمة المرور كما هي
+  const wrong = await check({ phone: user.phone, code: "9999" });
+  assert.equal(wrong.json.code, "RESET_CODE_INVALID");
+  assert.deepEqual((await check({ phone: "01099999999", code: "9999" })).json, wrong.json);
+  assert.equal((await check({ phone: "01099999999", code: CODE })).json.code, "RESET_ACCOUNT");
+  assert.equal((await check({ phone: admin.phone, code: CODE })).status, 403);
+  assert.equal((await check({ phone: { $ne: null }, code: CODE })).status, 400);
+  // نفس حد المحاولات للخطوتين
+  const ip = h.nextIp();
+  for (let i = 0; i < 5; i += 1) await check({ phone: user.phone, code: `${i}` }, ip);
+  assert.equal((await check({ phone: user.phone, code: CODE }, ip)).status, 429);
+  assert.equal((await reset({ phone: user.phone, code: CODE, newPassword: NEW }, ip)).status, 429);
+  process.env.PASSWORD_RESET_CODE = "";
+  assert.equal((await check({ phone: user.phone, code: CODE })).json.code, "RESET_DISABLED");
+});
+
 test("guessing the code is stopped per address and across addresses", async () => {
   const admin = await make("admin");
   const user = await make("parent");
