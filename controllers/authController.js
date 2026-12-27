@@ -10,6 +10,7 @@ const { LIMITS, isString, assertPassword } = require("../utils/validation");
 const limiter = require("../utils/rateLimiter");
 const { notify } = require("../utils/notify");
 const audit = require("../utils/audit");
+const resetCode = require("../utils/resetCode");
 
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
 
@@ -205,4 +206,43 @@ exports.changePassword = catchAsync(async (req, res) => {
     message: "تم تغيير كلمة المرور بنجاح",
     data: { user: publicUser(user), ...(await issueTokens(user)) },
   });
+});
+
+// POST /api/auth/reset-password { phone, code, newPassword } (بدون دخول)
+// حسابات الإدارة مستثناة: كود واحد لكل الحسابات لا يفتح لوحة الإدارة نفسها.
+exports.resetPassword = catchAsync(async (req, res) => {
+  if (!resetCode.enabled()) throw new AppError("استعادة كلمة المرور بالكود غير مفعّلة حاليًا. تواصل مع إدارة المركز", 403, "RESET_DISABLED");
+  const { phone, code, newPassword } = req.body || {};
+  if (!isString(phone, LIMITS.phone)) throw new AppError("أدخل رقم الهاتف أو كود الطالب", 400);
+  if (!isString(code, 64)) throw new AppError("أدخل كود الاستعادة", 400);
+  assertPassword(newPassword, "كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف");
+  if (limiter.checkReset(req, res)) return;
+  // الكود أولًا: من لا يملكه لا يعرف هل الرقم مسجل أم لا
+  if (!resetCode.matches(code)) {
+    limiter.recordResetFailure(req);
+    throw new AppError("كود الاستعادة غير صحيح", 400, "RESET_CODE_INVALID");
+  }
+  const user = await findByPhone(phone);
+  if (!user) throw new AppError("لا يوجد حساب بهذا الرقم", 404);
+  if (user.role === "admin") throw new AppError("كلمة مرور حسابات الإدارة لا تُغيَّر بهذا الكود", 403);
+  if (!user.active) throw new AppError("هذا الحساب غير مفعل. تواصل مع إدارة المركز.", 403);
+
+  user.password = newPassword;
+  user.mustChangePassword = false;
+  user.tempPasswordIssuedAt = null;
+  // كل الأجهزة المفتوحة بكلمة المرور القديمة تخرج
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
+  user.refreshToken = undefined;
+  await user.save();
+  limiter.recordLoginSuccess(req, normalizePhone(phone) || phone.trim());
+  await audit.record(user, {
+    action: "user.password_reset_code", entity: { type: "user", id: user._id, label: user.name },
+    summary: "تغيير كلمة المرور بكود الاستعادة من شاشة الدخول",
+  });
+  const admins = await User.find({ role: "admin", active: true }).select("_id").lean();
+  await notify([
+    { user: user._id, type: "account", key: `account_password:${user._id}:${user.tokenVersion}`, title: "تم تغيير كلمة المرور", body: "تم تغيير كلمة مرور حسابك بكود الاستعادة. إذا لم تطلب ذلك، تواصل مع إدارة المركز فورًا.", link: "/dashboard/account" },
+    ...admins.map((admin) => ({ user: admin._id, type: "account", key: `password_reset:${user._id}:${user.tokenVersion}`, title: "تغيير كلمة مرور بكود الاستعادة", body: `تم تغيير كلمة مرور ${user.name}.`, link: "/dashboard/audit" })),
+  ]);
+  res.json({ success: true, message: "تم تغيير كلمة المرور. ادخل بها الآن" });
 });
