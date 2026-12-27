@@ -40,3 +40,10 @@ test("confirmed choice overrides the computed knights; skipped means none", () =
   assert.deepEqual(k.effectiveKnights({ knight: { status: "skipped" } }, [], fallback), []);
   assert.deepEqual(k.effectiveKnights({}, [], fallback), ["x"]);
 });
+
+test("a student with only automatic points is not rated yet", () => {
+  const daily = (keys) => ({ total: 5, items: ["memorization", "behavior", "punctuality", "fajr"].map((key) => ({ key, missing: !keys.includes(key) })) });
+  assert.equal(k.ratedTotal(daily(["punctuality", "fajr"])), null);
+  assert.equal(k.ratedTotal(daily(["punctuality", "fajr", "behavior"])), 5);
+  assert.equal(k.ratedTotal(null), null);
+});

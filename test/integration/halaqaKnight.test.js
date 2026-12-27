@@ -35,6 +35,7 @@ before(async () => {
       { student: String(c._id), attendance: "absent" },
     ],
   });
+  ctx.beforeRecitation = (await api("GET", `/sessions/${ctx.session}`, ctx.T1)).json.data.knight;
   for (const [student, grade, score] of [[a, "excellent", 5], [b, "good", 3]]) {
     const res = await api("PUT", `/sessions/${ctx.session}/students/${student._id}`, ctx.T1, {
       attendance: "present", memorization: portion(78, grade), arrivalTime: "16:00", evaluation: evaluation(score),
@@ -46,6 +47,10 @@ before(async () => {
 const knightOf = async (token = ctx.T1) => (await api("GET", `/sessions/${ctx.session}`, token)).json.data.knight;
 
 describe("halaqa knight", () => {
+  test("nobody is suggested before any recitation or evaluation", () => {
+    assert.deepEqual(ctx.beforeRecitation.suggested, []);
+  });
+
   test("the top total is suggested; nothing is decided yet", async () => {
     const knight = await knightOf();
     assert.deepEqual(knight.suggested, [String(ctx.a._id)]);
