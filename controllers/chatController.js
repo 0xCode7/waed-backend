@@ -17,6 +17,7 @@ const { REACTIONS, reactionsView } = require("../utils/reactions");
 const storage = require("../utils/chatStorage");
 const { sniff, mp4Duration, safeName, LIMITS, BLOCKED_EXT, EXT, MB } = require("../utils/fileType");
 const access = require("../utils/chatAccess");
+const receipts = require("../utils/chatReceipts");
 const scanner = require("../utils/attachmentScan");
 
 const PAGE = 30;
@@ -205,6 +206,7 @@ exports.getConversation = catchAsync(async (req, res) => {
     success: true,
     data: {
       ...view, ...state, members, memberCount: members.length || 2,
+      receipts: await receipts.summary(conversation._id, req.user._id),
       canModerate: req.user.role === "admin" && conversation.type !== "direct",
       deleteWindowMinutes: DELETE_WINDOW_MS / 60000,
     },
@@ -358,6 +360,29 @@ exports.markRead = catchAsync(async (req, res) => {
   events.publish(others.map((m) => m.user), "read", { conversationId: conversation._id, userId: req.user._id, at: now });
   events.publish([req.user._id], "unread", { conversationId: conversation._id });
   res.json({ success: true, data: { readAt: now } });
+});
+
+// GET /api/chat/conversations/:id/receipts — حدود الوصول والقراءة عند الجميع
+exports.conversationReceipts = catchAsync(async (req, res) => {
+  const { conversation } = await access.accessConversation(req.user, req.params.id);
+  res.json({ success: true, data: await receipts.summary(conversation._id, req.user._id) });
+});
+
+// GET /api/chat/messages/:id/receipts — من شاف الرسالة: لمرسلها فقط
+exports.messageReceipts = catchAsync(async (req, res) => {
+  const message = await Message.findById(objectId(req.params.id, "الرسالة غير صحيحة")).select("conversation sender createdAt deletedAt").lean();
+  if (!message) throw new AppError("الرسالة غير موجودة", 404);
+  await access.accessConversation(req.user, message.conversation);
+  if (sid(message.sender) !== sid(req.user._id)) throw new AppError("تفاصيل القراءة تظهر لمرسل الرسالة فقط", 403);
+  if (message.deletedAt) throw new AppError("تم حذف هذه الرسالة", 400);
+  res.json({ success: true, data: await receipts.forMessage(message) });
+});
+
+// POST /api/chat/delivered — التطبيق المفتوح استلم الرسائل
+exports.markDelivered = catchAsync(async (req, res) => {
+  access.assertChatRole(req.user);
+  await receipts.deliver(req.user._id);
+  res.json({ success: true });
 });
 
 exports.deleteMessage = catchAsync(async (req, res) => {

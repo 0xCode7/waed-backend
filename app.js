@@ -45,6 +45,8 @@ app.use(securityHeaders);
 const allowedOrigins = new Set([
   "https://waed.site",
   "https://www.waed.site",
+  // أصل تطبيق الآيفون: التحديث الفوري للمحادثات يتصل من الشاشة مباشرة (الدخول بالتوكن لا بالكوكيز)
+  "capacitor://waed.site",
   "http://localhost:5173",
   ...String(process.env.FRONTEND_URL || "").split(",").map((url) => url.trim().replace(/\/$/, "")),
 ].filter(Boolean));
