@@ -535,3 +535,79 @@ test('L14: trial mode: hidden from everyone outside the list, no notifications t
     assert.equal((await api('GET', '/live/ops', c.adminT)).json.data.audience.mode, 'all');
   } finally { delete process.env.LIVE_TRIAL_USERS; enableLive(); }
 });
+
+test('L15: breakout rooms: teacher-only, real participants, mic inside the room, scoped chat, and everyone returns', async () => {
+  const soon = new Date(Date.now() + 3600e3).toISOString();
+  const id = (await api('POST', '/live/meetings', c.tAT, { title: 'حلقة بغرف', type: 'halaqa', halaqa: String(c.hA._id), scheduledStart: soon })).json.data._id;
+  await api('POST', `/live/meetings/${id}/start`, c.tAT);
+  for (const t of [c.tAT, c.stuT, c.pAT, c.supAT]) assert.equal((await api('POST', `/live/meetings/${id}/join`, t)).status, 200);
+  const mod = (body, t = c.tAT) => api('POST', `/live/meetings/${id}/moderate`, t, body);
+  const state = async (t) => (await api('GET', `/live/meetings/${id}/state`, t)).json.data;
+  const say = (t, text) => api('POST', `/live/meetings/${id}/chat`, t, { text });
+  const stu = String(c.stu._id); const pA = String(c.pA._id); const tA = String(c.tA._id);
+
+  assert.deepEqual((await state(c.stuT)).breakouts, []);
+  assert.equal((await mod({ action: 'breakout_open', rooms: [{ members: [stu] }] }, c.stuT)).status, 403);
+  assert.equal((await mod({ action: 'breakout_open', rooms: [] })).status, 400);
+  assert.equal((await mod({ action: 'breakout_open', rooms: Array(21).fill({}) })).status, 400);
+  assert.equal((await mod({ action: 'breakout_add' })).status, 409);
+  fake.reset();
+  // الطالب المكرر في غرفة واحدة فقط، ومن لم يدخل الاجتماع والمدير لا يُوزعان
+  const opened = await mod({ action: 'breakout_open', rooms: [{ name: 'التجويد', members: [stu, String(c.stuB._id), tA] }, { members: [pA, stu] }] });
+  assert.equal(opened.status, 200, JSON.stringify(opened.json));
+  let st = await state(c.stuT);
+  assert.deepEqual(st.breakouts.map((r) => [r.name, r.members.map((m) => m.user)]), [['التجويد', [stu]], ['غرفة ٢', [pA]]]);
+  assert.equal(st.me.room, st.breakouts[0].id);
+  const [one, two] = st.breakouts.map((r) => r.id);
+  // يتكلم داخل غرفته رغم أن الاجتماع «التحدث بإذن»
+  assert.ok(st.me.sources.includes('microphone'));
+  assert.ok(called('setPermissions').some((x) => x.args[1] === stu && x.args[2].sources.includes('microphone')));
+  assert.equal((await mod({ action: 'breakout_open', rooms: [{}] })).status, 409, 'already open');
+
+  // الدردشة: أهل الغرفة والمديرون فقط
+  fake.reset();
+  await say(c.stuT, 'سر الغرفة');
+  const sent = called('sendData').find((x) => x.args[2]?.topic === 'chat').args[2].to;
+  assert.ok(sent.includes(stu) && sent.includes(tA) && !sent.includes(pA));
+  await say(c.tAT, 'رسالة للكل');
+  const texts = async (t) => (await state(t)).chat.map((m) => m.text);
+  assert.deepEqual(await texts(c.pAT), ['رسالة للكل']);
+  assert.deepEqual(await texts(c.tAT), ['سر الغرفة', 'رسالة للكل']);
+  assert.ok(!(await state(c.tAT)).chat.some((m) => 'to' in m));
+
+  // المعلم يدخل غرفة، وينقل الطالب، ولا ينقل مديرًا آخر
+  assert.equal((await mod({ action: 'breakout_move', target: tA, room: two })).status, 200);
+  assert.equal((await state(c.tAT)).me.room, two);
+  assert.equal((await mod({ action: 'breakout_move', target: String(c.supA._id), room: one })).status, 403);
+  assert.equal((await mod({ action: 'breakout_move', target: stu, room: '0123456789abcdef01234567' })).status, 404);
+  assert.equal((await mod({ action: 'breakout_move', target: stu, room: two })).status, 200);
+  st = await state(c.stuT);
+  assert.deepEqual(st.breakouts.map((r) => r.members.map((m) => m.user)), [[], [pA, tA, stu]]);
+  // نقلتان في نفس اللحظة: لا تضيع واحدة
+  await Promise.all([mod({ action: 'breakout_move', target: stu, room: one }), mod({ action: 'breakout_move', target: pA, room: one }, c.supAT)]);
+  assert.deepEqual((await state(c.tAT)).breakouts[0].members.map((m) => m.user).sort(), [stu, pA].sort());
+
+  assert.equal((await mod({ action: 'breakout_announce', enabled: true })).status, 200);
+  assert.equal((await state(c.stuT)).announcer, tA);
+  assert.equal((await mod({ action: 'breakout_rename', room: two, name: 'المراجعة' })).status, 200);
+  assert.equal((await mod({ action: 'breakout_add' })).status, 200);
+  assert.deepEqual((await state(c.stuT)).breakouts.map((r) => r.name), ['التجويد', 'المراجعة', 'غرفة ٣']);
+  // حذف غرفة: أهلها يرجعون للرئيسية ويعود وضع التحدث بإذن
+  assert.equal((await mod({ action: 'breakout_delete', room: one })).status, 200);
+  st = await state(c.stuT);
+  assert.equal(st.me.room, null);
+  assert.ok(!st.me.sources.includes('microphone'));
+  await mod({ action: 'breakout_move', target: stu, room: two });
+  fake.reset();
+  assert.equal((await mod({ action: 'breakout_close' })).status, 200);
+  st = await state(c.stuT);
+  assert.deepEqual([st.breakouts, st.announcer, st.me.room], [[], null, null]);
+  assert.ok(called('setPermissions').some((x) => x.args[1] === stu && !x.args[2].sources.includes('microphone')));
+  assert.ok(!(await texts(c.pAT)).includes('سر الغرفة'), 'room messages stay in the room after closing');
+  assert.ok(await AuditLog.exists({ action: 'live.breakout_open' }));
+  // من أُزيل من الاجتماع يختفي من غرفته
+  await mod({ action: 'breakout_open', rooms: [{ members: [pA] }] });
+  await mod({ action: 'remove', target: pA });
+  assert.deepEqual((await state(c.tAT)).breakouts[0].members, []);
+  await api('POST', `/live/meetings/${id}/end`, c.tAT);
+});

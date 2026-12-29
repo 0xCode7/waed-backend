@@ -83,6 +83,38 @@ async function load(req, id, { need = 'view' } = {}) {
   return { meeting, rel, profile };
 }
 
+// ===== الغرف داخل الاجتماع =====
+const MAX_ROOMS = 20;
+const roomOf = (st, uid) => (st?.breakouts || []).find((r) => has(r.members, uid)) || null;
+const roomName = (v, i) => text(v, 40, 'اسم الغرفة') || `غرفة ${new Intl.NumberFormat('ar-EG').format(i + 1)}`;
+
+// تعديل ذري لقائمة الغرف: change(rooms) تعدّل نسخة منها، ولو سبقنا مدير آخر نعيد على أحدث حالة
+async function mutateRooms(meeting, change, set = {}) {
+  let current = meeting;
+  for (let i = 0; i < 6 && current?.status === 'live'; i += 1) {
+    const rooms = (current.state?.breakouts || []).map((r) => ({ _id: r._id, name: r.name, members: r.members.map(String) }));
+    const breakouts = change(rooms) || rooms;
+    const next = await LiveMeeting.findOneAndUpdate(
+      { _id: current._id, status: 'live', 'state.version': current.state?.version || 0 },
+      { $set: { 'state.breakouts': breakouts, ...set }, $inc: { 'state.version': 1 } },
+      { returnDocument: 'after', runValidators: true },
+    );
+    if (next) return next;
+    current = await LiveMeeting.findById(current._id);
+  }
+  throw new AppError(current?.status === 'live' ? 'تغيرت الغرف الآن من مدير آخر. حاول مرة أخرى.' : 'الاجتماع ليس جاريًا الآن', 409);
+}
+
+// من يرى رسالة الدردشة أثناء الغرف: أهل غرفته والمديرون. رسالة المدير من الغرفة الرئيسية للكل (null)
+async function chatAudience(meeting, uid, moderator) {
+  const rooms = meeting.state?.breakouts || [];
+  if (!rooms.length) return null;
+  const mine = roomOf(meeting.state, uid);
+  if (!mine && moderator) return null;
+  const all = await LiveParticipation.find({ meeting: meeting._id }).select('user moderator').lean();
+  return all.filter((p) => p.moderator || idStr(roomOf(meeting.state, p.user)) === idStr(mine)).map((p) => idStr(p.user));
+}
+
 // مصادر النشر المسموحة لمشارك (الخادم يقرر؛ العميل لا يملك تغييرها)
 function grantsFor(meeting, { user, role, moderator }) {
   if (moderator) return [...media.SOURCES];
@@ -90,7 +122,7 @@ function grantsFor(meeting, { user, role, moderator }) {
   const family = role === 'student' || role === 'parent';
   const uid = idStr(user);
   const sources = [];
-  if (s.speakingMode !== 'restricted' || has(st.speakers, uid) || idStr(st.currentReciter) === uid) sources.push('microphone');
+  if (s.speakingMode !== 'restricted' || has(st.speakers, uid) || idStr(st.currentReciter) === uid || roomOf(st, uid)) sources.push('microphone'); // داخل غرفته يتكلم مع زملائه بلا إذن
   const blocked = has(st.videoBlocked, uid);
   if (!blocked && (!family || s.studentVideo)) sources.push('camera');
   if (!blocked && (!family || s.studentScreenShare)) sources.push('screen_share', 'screen_share_audio');
@@ -535,17 +567,25 @@ exports.state = catchAsync(async (req, res) => {
   const uid = idStr(req.user);
   const reciter = st.currentReciter ? await LiveParticipation.findOne({ meeting: meeting._id, user: st.currentReciter }).select('name students').lean() : null;
   const p = await LiveParticipation.findOne({ meeting: meeting._id, user: uid }).select('role moderator').lean();
+  const rooms = st.breakouts || [];
+  const people = rooms.length ? await LiveParticipation.find({ meeting: meeting._id, user: { $in: rooms.flatMap((r) => r.members) } }).select('user name moderator').lean() : [];
+  const personOf = new Map(people.map((x) => [idStr(x.user), x]));
   res.json({
     success: true,
     data: {
+      breakouts: rooms.map((r) => ({
+        id: r._id, name: r.name,
+        members: r.members.filter((u) => personOf.has(idStr(u)) && !isRemoved(meeting, u)).map((u) => ({ user: u, name: personOf.get(idStr(u)).name, moderator: Boolean(personOf.get(idStr(u)).moderator) })),
+      })),
+      announcer: rooms.length ? st.announcer || null : null,
       status: meeting.status, version: st.version || 0, locked: Boolean(st.locked), settings: meeting.settings,
       hands: (st.hands || []).map((h) => ({ user: h.user, name: h.name, at: h.at })),
       queue: (st.queue || []).map((h) => ({ user: h.user, name: h.name, at: h.at })),
       currentReciter: st.currentReciter ? { user: st.currentReciter, name: reciter?.name || '', students: rel.moderator ? reciter?.students || [] : undefined } : null,
       speakers: st.speakers || [], videoBlocked: st.videoBlocked || [], reference: st.reference?.surah ? st.reference : null,
       waiting: rel.moderator ? (st.waiting || []).map((w) => ({ user: w.user, name: w.name, at: w.at })) : undefined,
-      me: { moderator: rel.moderator, host: rel.host, label: rel.label, sources: grantsFor(meeting, { user: uid, role: p?.role || req.user.role, moderator: rel.moderator }), handRaised: (st.hands || []).some((h) => idStr(h.user) === uid) },
-      chat: (meeting.settings?.chat !== false || rel.moderator) && (rel.moderator || !isRemoved(meeting, uid)) ? chatOf(meeting._id).slice(-50) : [],
+      me: { room: roomOf(st, uid)?._id || null, moderator: rel.moderator, host: rel.host, label: rel.label, sources: grantsFor(meeting, { user: uid, role: p?.role || req.user.role, moderator: rel.moderator }), handRaised: (st.hands || []).some((h) => idStr(h.user) === uid) },
+      chat: (meeting.settings?.chat !== false || rel.moderator) && (rel.moderator || !isRemoved(meeting, uid)) ? chatOf(meeting._id).filter((m) => !m.to || rel.moderator || m.to.includes(uid)).slice(-50).map(({ to, ...m }) => m) : [],
     },
   });
 });
@@ -579,28 +619,33 @@ exports.chat = catchAsync(async (req, res) => {
   if ((meeting.state?.removed || []).some((r) => idStr(r.user) === uid)) throw new AppError('تمت إزالتك من هذا الاجتماع', 403);
   const body = text(req.body?.text, 500, 'الرسالة', true);
   const msg = { id: new mongoose.Types.ObjectId().toString(), from: uid, name: p.name, label: rel.label, moderator: rel.moderator, text: body, at: new Date() };
+  const room = roomOf(meeting.state, uid);
+  if (room) msg.room = room.name;
+  const to = await chatAudience(meeting, uid, rel.moderator);
   const list = chatOf(meeting._id);
-  list.push(msg);
+  list.push(to ? { ...msg, to } : msg);
   if (list.length > CHAT_KEEP) list.splice(0, list.length - CHAT_KEEP);
   chats.set(String(meeting._id), list);
-  await media.tryCall('sendData', meeting.roomName, { t: 'chat', msg }, { topic: 'chat' });
+  await media.tryCall('sendData', meeting.roomName, { t: 'chat', msg }, { topic: 'chat', ...(to ? { to } : {}) });
   res.status(201).json({ success: true, data: msg });
 });
 
 // ===== إدارة الغرفة =====
 const ACTIONS = ['mute', 'speak_grant', 'speak_revoke', 'video_block', 'video_allow', 'remove', 'admit', 'reject', 'admit_all', 'lock', 'unlock',
   'chat_on', 'chat_off', 'chat_delete', 'speaking_mode', 'lower_hand', 'lower_all', 'queue_add', 'queue_remove', 'queue_next', 'set_reciter', 'clear_reciter',
-  'reference', 'cohost_add', 'cohost_remove', 'transfer_host', 'student_video'];
+  'reference', 'cohost_add', 'cohost_remove', 'transfer_host', 'student_video',
+  'breakout_open', 'breakout_add', 'breakout_rename', 'breakout_delete', 'breakout_move', 'breakout_announce', 'breakout_close'];
 const AR = {
   mute: 'كتم مشارك', speak_grant: 'منح إذن التحدث', speak_revoke: 'سحب إذن التحدث', video_block: 'منع الكاميرا', video_allow: 'السماح بالكاميرا',
   remove: 'إزالة مشارك', admit: 'قبول من الانتظار', reject: 'رفض من الانتظار', admit_all: 'قبول الجميع', lock: 'قفل الاجتماع', unlock: 'فتح الاجتماع',
   chat_on: 'تشغيل الدردشة', chat_off: 'إيقاف الدردشة', chat_delete: 'حذف رسالة', speaking_mode: 'تغيير وضع التحدث', lower_hand: 'إنزال يد', lower_all: 'إنزال كل الأيدي',
   queue_add: 'إضافة لدور التسميع', queue_remove: 'حذف من دور التسميع', queue_next: 'الطالب التالي', set_reciter: 'تعيين القارئ الحالي', clear_reciter: 'إنهاء دور القارئ',
   reference: 'تغيير الموضع في المصحف', cohost_add: 'تعيين مساعد', cohost_remove: 'إلغاء مساعد', transfer_host: 'نقل الإدارة', student_video: 'إعداد كاميرا الطلاب',
+  breakout_open: 'فتح غرف داخل الاجتماع', breakout_close: 'إغلاق الغرف',
 };
-const AUDITED = new Set(['mute', 'speak_grant', 'speak_revoke', 'video_block', 'video_allow', 'remove', 'admit', 'reject', 'admit_all', 'lock', 'unlock', 'chat_on', 'chat_off', 'chat_delete', 'speaking_mode', 'cohost_add', 'cohost_remove', 'transfer_host', 'student_video']);
+const AUDITED = new Set(['mute', 'speak_grant', 'speak_revoke', 'video_block', 'video_allow', 'remove', 'admit', 'reject', 'admit_all', 'lock', 'unlock', 'chat_on', 'chat_off', 'chat_delete', 'speaking_mode', 'cohost_add', 'cohost_remove', 'transfer_host', 'student_video', 'breakout_open', 'breakout_close']);
 
-// POST /api/live/meetings/:id/moderate { action, target?, source?, mode?, enabled?, reference?, messageId? }
+// POST /api/live/meetings/:id/moderate { action, target?, source?, mode?, enabled?, reference?, messageId?, rooms?, room?, name? }
 exports.moderate = catchAsync(async (req, res) => {
   limit(`mod:${req.user._id}`, 120, 60 * 1000);
   const { meeting, rel } = await load(req, req.params.id, { need: 'moderate' });
@@ -608,7 +653,7 @@ exports.moderate = catchAsync(async (req, res) => {
   const b = req.body || {};
   const action = b.action;
   if (!ACTIONS.includes(action)) throw new AppError('إجراء غير معروف', 400);
-  const needsTarget = ['mute', 'speak_grant', 'speak_revoke', 'video_block', 'video_allow', 'remove', 'admit', 'reject', 'lower_hand', 'queue_add', 'queue_remove', 'set_reciter', 'cohost_add', 'cohost_remove', 'transfer_host'];
+  const needsTarget = ['mute', 'speak_grant', 'speak_revoke', 'video_block', 'video_allow', 'remove', 'admit', 'reject', 'lower_hand', 'queue_add', 'queue_remove', 'set_reciter', 'cohost_add', 'cohost_remove', 'transfer_host', 'breakout_move'];
   let target = null; let tp = null;
   if (needsTarget.includes(action)) {
     if (!isId(b.target)) throw new AppError('المشارك غير صحيح', 400);
@@ -624,7 +669,12 @@ exports.moderate = catchAsync(async (req, res) => {
     if (target === idStr(req.user) && ['remove', 'transfer_host'].includes(action)) throw new AppError('لا يمكن تطبيق هذا الإجراء على نفسك', 400);
   }
   const oid = target ? new mongoose.Types.ObjectId(target) : null;
-  let update = null; let permsFor = null; let note = null;
+  let update = null; let permsFor = null; let note = null; let next = null;
+  const findRoom = (rooms) => {
+    const room = rooms.find((r) => idStr(r) === String(b.room || ''));
+    if (!room) throw new AppError('الغرفة غير موجودة', 404);
+    return room;
+  };
   switch (action) {
     case 'mute': {
       const source = b.source || 'microphone';
@@ -697,9 +747,58 @@ exports.moderate = catchAsync(async (req, res) => {
       else update = { $set: { host: oid }, $addToSet: { cohosts: meeting.host } };
       break;
     }
+    case 'breakout_open': {
+      const input = Array.isArray(b.rooms) ? b.rooms : [];
+      if (!input.length || input.length > MAX_ROOMS) throw new AppError(`عدد الغرف بين 1 و${MAX_ROOMS}`, 400);
+      const wanted = input.map((r, i) => ({ name: roomName(r?.name, i), members: ids(r?.members, 300, 'المشاركون في الغرفة') }));
+      // من دخلوا الاجتماع فعلًا وليسوا مديرين، وكل واحد في غرفة واحدة
+      const free = new Set((await LiveParticipation.find({ meeting: meeting._id, user: { $in: wanted.flatMap((r) => r.members) }, moderator: { $ne: true } }).select('user').lean()).map((p) => idStr(p.user)));
+      const rooms = wanted.map((r) => ({ _id: new mongoose.Types.ObjectId(), name: r.name, members: r.members.filter((u) => !isRemoved(meeting, u) && free.delete(u)) }));
+      next = await mutateRooms(meeting, (now) => { if (now.length) throw new AppError('الغرف مفتوحة بالفعل', 409); return rooms; }, { 'state.announcer': null });
+      permsFor = rooms.flatMap((r) => r.members); note = String(rooms.length);
+      break;
+    }
+    case 'breakout_add':
+      next = await mutateRooms(meeting, (rooms) => {
+        if (!rooms.length) throw new AppError('افتح الغرف أولًا', 409);
+        if (rooms.length >= MAX_ROOMS) throw new AppError(`الحد الأقصى ${MAX_ROOMS} غرفة`, 400);
+        let i = rooms.length;
+        while (!b.name && rooms.some((r) => r.name === roomName('', i))) i += 1; // رقم غير مستخدم بعد حذف غرفة
+        rooms.push({ _id: new mongoose.Types.ObjectId(), name: roomName(b.name, i), members: [] });
+      });
+      break;
+    case 'breakout_rename': {
+      const name = text(b.name, 40, 'اسم الغرفة', true);
+      next = await mutateRooms(meeting, (rooms) => { findRoom(rooms).name = name; });
+      break;
+    }
+    case 'breakout_delete':
+      next = await mutateRooms(meeting, (rooms) => {
+        const room = findRoom(rooms);
+        permsFor = room.members;
+        return rooms.filter((r) => r !== room);
+      });
+      break;
+    case 'breakout_move': // room فارغة = الغرفة الرئيسية. المدير يتنقل بنفسه فقط
+      if (tp.moderator && target !== idStr(req.user)) throw new AppError('المدير يختار غرفته بنفسه', 403);
+      if (isRemoved(meeting, target)) throw new AppError('المشارك ليس في هذا الاجتماع', 404);
+      next = await mutateRooms(meeting, (rooms) => {
+        const room = b.room ? findRoom(rooms) : null;
+        for (const r of rooms) r.members = r.members.filter((u) => u !== target);
+        room?.members.push(target);
+      });
+      permsFor = [target];
+      break;
+    case 'breakout_announce':
+      if (!meeting.state?.breakouts?.length) throw new AppError('افتح الغرف أولًا', 409);
+      update = { $set: { 'state.announcer': b.enabled === true ? req.user._id : null } };
+      break;
+    case 'breakout_close':
+      next = await mutateRooms(meeting, (rooms) => { permsFor = rooms.flatMap((r) => r.members); return []; }, { 'state.announcer': null });
+      break;
     default: break;
   }
-  const next = update ? await mutate(meeting, update) : meeting;
+  next = next || (update ? await mutate(meeting, update) : meeting);
   if (['cohost_add', 'cohost_remove', 'transfer_host'].includes(action)) {
     // تحديث حالة الإدارة المخزنة للمشارك ثم صلاحياته
     const ids = action === 'transfer_host' ? [target, idStr(meeting.host)] : [target];
@@ -717,7 +816,7 @@ exports.moderate = catchAsync(async (req, res) => {
   if (['admit', 'reject', 'admit_all'].includes(action)) wake(String(next._id), action === 'admit_all' ? null : target);
   if (permsFor) await applyPermissions(next, permsFor === 'all' ? null : permsFor);
   if (action === 'chat_delete') await media.tryCall('sendData', next.roomName, { t: 'chat_delete', id: b.messageId }, { topic: 'chat' });
-  else if (update) await broadcast(next);
+  else if (update || next !== meeting) await broadcast(next);
   if (AUDITED.has(action)) {
     await audit.record(req.user, { action: `live.${action}`, entity: { type: 'live_meeting', id: next._id, label: next.title }, summary: `${AR[action]}${tp?.name ? `: ${tp.name}` : ''}`, meta: { target, note } });
   }
