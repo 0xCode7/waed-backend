@@ -109,7 +109,8 @@ describe("attendance", () => {
       records: [{ student: String(ctx.yusuf._id), attendance: "present" }, { student: String(ctx.omar._id), attendance: "absent" }],
     });
     assert.equal(ok.status, 200);
-    assert.equal(ok.json.data.counts.present, 1);
+    // «حاضر» أو «متأخر» حسب ساعة التشغيل (التأخير من وقت الوصول)
+    assert.equal(ok.json.data.counts.present + ok.json.data.counts.late, 1);
     assert.equal(ok.json.data.counts.absent, 1);
     const path = `/sessions/${ctx.sY}/attendance`;
     assert.equal((await api("PUT", path, ctx.T1, { records: [{ student: String(ctx.khaled._id), attendance: "present" }] })).status, 400, "student of another halaqa");

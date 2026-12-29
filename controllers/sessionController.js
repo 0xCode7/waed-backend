@@ -31,6 +31,7 @@ const { Initiative, InitiativeEntry } = require("../models/initiativeModel");
 const audit = require("../utils/audit");
 const reportReview = require("../utils/reportReview");
 const knights = require("../utils/halaqaKnight");
+const arrivals = require("../utils/arrivals");
 const Halaqa = require("../models/halaqaModel");
 
 const { HOMEWORK_TYPES, HOMEWORK_STATUSES } = Homework;
@@ -258,6 +259,11 @@ async function refreshSessionReport(session, halaqa, user) {
 
 const isLiveToday = (session) => (session.status || "completed") === "open" && sessionDay(session) === today();
 
+async function settleArrivals(session, halaqa, studentIds) {
+  await arrivals.applyLateness(session, halaqa, studentIds);
+  if (isLiveToday(session)) await arrivals.notifyArrivals(session, studentIds);
+}
+
 async function syncArrivals(session, items) {
   const ids = (list) => list.map((item) => new mongoose.Types.ObjectId(String(item.student)));
   const attended = items.filter((item) => ATTENDED.includes(item.attendance));
@@ -416,9 +422,10 @@ exports.getSession = catchAsync(async (req, res) => {
     const toCheck = mine.filter((item) => String(item.session) !== String(session._id)
       && (item.status === "pending" || String(item.checkedSession) === String(session._id)));
     const assigned = mine.filter((item) => String(item.session) === String(session._id));
-    const pendingMemorization = toCheck.find((item) => item.type === "memorization" && item.portion?.surah);
-    const pendingReview = toCheck.find((item) => item.type === "review" && item.portion?.surah);
-    const pendingFar = toCheck.find((item) => item.type === "far_review" && item.portion?.surah);
+    const newestFirst = [...toCheck].reverse();
+    const pendingMemorization = newestFirst.find((item) => item.type === "memorization" && item.portion?.surah);
+    const pendingReview = newestFirst.find((item) => item.type === "review" && item.portion?.surah);
+    const pendingFar = newestFirst.find((item) => item.type === "far_review" && item.portion?.surah);
     const last = lastBy.get(key);
     const todayMem = recordBy.get(key)?.memorization;
     return {
@@ -436,6 +443,9 @@ exports.getSession = catchAsync(async (req, res) => {
       lastMemorization: last || null,
     };
   });
+
+  const notified = await arrivals.notifiedStudents(session._id, studentIds);
+  students.forEach((row) => { row.parentNotified = notified.has(String(row.student._id)); });
 
   const access = editAccess(req.user, session, halaqa);
   const counts = (await sessionCounts([session._id]))(session._id);
@@ -492,6 +502,7 @@ exports.saveAttendance = catchAsync(async (req, res) => {
   });
   await FollowUp.bulkWrite(operations, { ordered: false });
   await syncArrivals(session, records.map((item) => ({ student: item.student, attendance: item.attendance })));
+  await settleArrivals(session, halaqa, records.map((item) => item.student));
   automation.emit("attendance.recorded", { session: session._id, halaqa: halaqa._id, day: sessionDay(session) });
 
   const counts = (await sessionCounts([session._id]))(session._id);
@@ -513,11 +524,13 @@ exports.recordArrival = catchAsync(async (req, res) => {
   const existing = await FollowUp.findOne({ report: session._id, student }).select("arrivedAt").lean();
   if (existing?.arrivedAt) throw new AppError("سُجّل وصول هذا الطالب مسبقًا", 409);
   const now = new Date();
-  const record = await FollowUp.findOneAndUpdate(
+  const saved = await FollowUp.findOneAndUpdate(
     { report: session._id, student, arrivedAt: { $exists: false } },
     { $set: { attendance, arrivedAt: now, recordedBy: req.user._id } },
     { upsert: true, returnDocument: "after", runValidators: true },
   ).catch((error) => { if (error.code === 11000) throw new AppError("سُجّل وصول هذا الطالب مسبقًا", 409); throw error; });
+  await settleArrivals(session, halaqa, [saved.student]);
+  const record = await FollowUp.findById(saved._id);
   if (session.attendanceMethod !== "individual_arrival") await HalaqaReport.updateOne({ _id: session._id }, { $set: { attendanceMethod: "individual_arrival" } });
   const counts = (await sessionCounts([session._id]))(session._id);
   res.status(201).json({ success: true, message: "تم تسجيل الوصول", data: { record, counts } });
@@ -527,7 +540,7 @@ function parseHomeworkItem(item, { session, halaqa }) {
   if (!item || typeof item !== "object") throw new AppError("بيانات الواجب غير صحيحة", 400);
   const type = item.type || "memorization";
   if (!HOMEWORK_TYPES.includes(type)) throw new AppError("نوع الواجب غير صحيح", 400);
-  const portion = parsePortion(item.portion, { label: "مقطع الواجب" });
+  const portion = parsePortion(item.portion, { label: "مقطع الواجب", span: type === "far_review" });
   const description = parseNote(item.description, 300, "وصف الواجب");
   if (!portion && !description) throw new AppError("حدد مقطع الواجب أو اكتب وصفه", 400);
   const day = sessionDay(session);
@@ -575,7 +588,7 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
   };
   assign("memorization", parsePortion(body.memorization, { graded: true, label: "الحفظ الجديد" }));
   assign("review", parsePortion(body.review, { graded: true, label: "المراجعة" }));
-  assign("farReview", parsePortion(body.farReview, { graded: true, label: "المراجعة البعيدة" }));
+  assign("farReview", parsePortion(body.farReview, { graded: true, label: "المراجعة البعيدة", span: true }));
   assign("mistakeLog", parseMistakeLog(body.mistakeLog));
   if (body.overallGrade !== undefined) assign("overallGrade", parseGrade(body.overallGrade, "التقييم العام"));
   for (const key of ["shareBehavior", "shareReport"]) {
@@ -659,11 +672,13 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
     const pick = (({ attendance, memorization, review, farReview, overallGrade, parentNote, mistakeLog, evaluation, arrivedAt }) => ({ attendance, memorization, review, farReview, overallGrade, parentNote, mistakeLog, evaluation, arrivedAt }))(existing.toObject());
     update.$push = { revisions: { $each: [{ at: new Date(), by: req.user._id, byName: req.user.name, before: pick }], $slice: -20 } };
   }
-  const record = await FollowUp.findOneAndUpdate(
+  let record = await FollowUp.findOneAndUpdate(
     { report: session._id, student: student._id },
     update,
     { upsert: true, returnDocument: "after", runValidators: true },
   );
+  await settleArrivals(session, halaqa, [student._id]);
+  record = await FollowUp.findById(record._id);
 
   if (homeworkItems) {
     await Promise.all(homeworkItems.map((item) => upsertHomework({ session, halaqa, studentId: student._id, user: req.user, item })));

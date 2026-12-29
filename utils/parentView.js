@@ -60,7 +60,7 @@ function toParentHomework(item) {
   return {
     id: item._id,
     type: item.type,
-    portion: item.portion?.surah ? { surah: item.portion.surah, fromAyah: item.portion.fromAyah, toAyah: item.portion.toAyah } : null,
+    portion: item.portion?.surah ? { surah: item.portion.surah, fromAyah: item.portion.fromAyah, toAyah: item.portion.toAyah, ...(item.portion.toSurah ? { toSurah: item.portion.toSurah } : {}) } : null,
     description: item.description || null,
     dueDay: item.dueDay,
     status: item.status,
