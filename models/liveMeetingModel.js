@@ -56,6 +56,9 @@ const meetingSchema = new Schema({
     speakers: [{ type: O, ref: 'User' }], // مأذون لهم بالتحدث في الوضع المقيد
     videoBlocked: [{ type: O, ref: 'User' }],
     reference: { surah: Number, ayah: Number, page: Number }, // مرجع المعلم في المصحف
+    // غرف داخل الاجتماع: فارغة = الكل معًا. من ليس في غرفة فهو في الغرفة الرئيسية، والمدير يدخل أي غرفة
+    breakouts: [{ name: { type: String, maxlength: 40 }, members: [{ type: O, ref: 'User' }] }],
+    announcer: { type: O, ref: 'User', default: null }, // مدير صوته يصل لكل الغرف الآن
   },
   roomName: { type: String, unique: true, sparse: true },
   startedAt: Date,
