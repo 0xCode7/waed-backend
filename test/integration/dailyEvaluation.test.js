@@ -93,8 +93,8 @@ describe("daily evaluation out of 50", () => {
     const daily = res.json.data.daily;
     assert.equal(daily.arrivalTime, "16:10");
     assert.equal(daily.minutesLate, 10);
-    // 5+4+2 حفظ + 10 فجر (المسجد) + 3 تبكير (تأخير 10 دقائق) + 5+4+3+5
-    assert.equal(daily.total, 41);
+    // 5+4+2 حفظ + 10 فجر (المسجد) + 4 تبكير (تأخير 10 دقائق) + 5+4+3+5
+    assert.equal(daily.total, 42);
     assert.equal(daily.max, 50);
     assert.equal(daily.complete, true);
     const saved = await FollowUp.findOne({ report: ctx.session, student: ctx.a._id }).lean();
@@ -116,7 +116,7 @@ describe("daily evaluation out of 50", () => {
     const res = await api("GET", `/sessions/${ctx.session}`, ctx.T1);
     assert.equal(res.status, 200);
     assert.equal(res.json.data.session.startTime, "16:00");
-    assert.equal(row(res, ctx.a).daily.total, 42);
+    assert.equal(row(res, ctx.a).daily.total, 43);
     assert.equal(row(res, ctx.b).daily.complete, false);
     assert.equal(row(res, ctx.b).daily.items.find((i) => i.key === "fajr").points, 0);
     assert.equal(row(res, ctx.c).daily, null);
