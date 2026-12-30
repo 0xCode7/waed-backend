@@ -12,13 +12,18 @@ const portionFields = {
   toSurah: { type: Number, min: 1, max: 114 },
 };
 
+// مقاطع متفرقة إضافية في نفس القسم (المراجعة)، بتقييم القسم نفسه
+const extraSchema = new mongoose.Schema(portionFields, { _id: false });
+const extraField = { type: [extraSchema], default: undefined };
+
 const gradedPortionSchema = new mongoose.Schema({
   ...portionFields,
+  extra: extraField,
   grade: { type: String, enum: GRADES },
   // عدد الأخطاء في التسميع
   mistakes: { type: Number, min: 0, max: 99 },
 }, { _id: false });
 
-const portionSchema = new mongoose.Schema(portionFields, { _id: false });
+const portionSchema = new mongoose.Schema({ ...portionFields, extra: extraField }, { _id: false });
 
 module.exports = { GRADES, gradedPortionSchema, portionSchema };

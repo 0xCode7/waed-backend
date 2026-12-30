@@ -122,16 +122,22 @@ async function notifySessionCompleted(session) {
           });
         }
       }
-      if (tasks.length) {
-        const due = tasks[0].dueDay;
+      const required = tasks.filter((item) => item.type !== "other");
+      const other = tasks.filter((item) => item.type === "other");
+      const groups = [
+        { list: required, key: "homework", title: `المطلوب للحلقة القادمة من ${name}`, own: "المطلوب منك للحلقة القادمة" },
+        { list: other, key: "homework_other", title: `واجب جديد لـ${name}`, own: "عندك واجب جديد" },
+      ];
+      for (const group of groups.filter((g) => g.list.length)) {
+        const due = group.list[0].dueDay;
         entries.push({
-          user: student.parent, type: "homework", key: `homework:${sessionId}:${id}`,
-          title: `واجب جديد لـ${name}`, body: `${homeworkText(tasks)} — موعد التسليم ${due}`, link: childLink("homework"),
+          user: student.parent, type: "homework", key: `${group.key}:${sessionId}:${id}`,
+          title: group.title, body: `${homeworkText(group.list)} — موعد التسميع ${due}`, link: childLink("homework"),
         });
         if (student.userAccount) {
           entries.push({
-            user: student.userAccount, type: "homework", key: `homework:${sessionId}:${id}`,
-            title: "عندك واجب جديد", body: `${homeworkText(tasks)} — موعد التسليم ${due}`, link: "/dashboard/homework",
+            user: student.userAccount, type: "homework", key: `${group.key}:${sessionId}:${id}`,
+            title: group.own, body: `${homeworkText(group.list)} — موعد التسميع ${due}`, link: "/dashboard/homework",
           });
         }
       }

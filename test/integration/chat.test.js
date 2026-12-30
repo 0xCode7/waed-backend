@@ -343,23 +343,27 @@ describe("notification preferences, mute and badge", () => {
 });
 
 describe("direct messages", () => {
-  test("parent can message only his child's teacher; DM is private and idempotent", async () => {
+  test("parent and teacher cannot message each other; parent reaches the halaqa supervisor privately", async () => {
     const contacts = await api("GET", "/chat/contacts", ctx.P1);
     ok(contacts);
-    assert.deepEqual(contacts.json.data.map((c) => c.name), ["المعلم الأول"]);
-    assert.equal((await api("POST", "/chat/direct", ctx.P1, { userId: String(ctx.t2._id) })).status, 403);
+    assert.deepEqual(contacts.json.data.map((c) => c.name), ["المشرف الأول"]);
+    assert.equal((await api("POST", "/chat/direct", ctx.P1, { userId: String(ctx.t1._id) })).status, 403, "parent→teacher");
+    assert.equal((await api("POST", "/chat/direct", ctx.T1, { userId: String(ctx.p1._id) })).status, 403, "teacher→parent");
+    assert.equal((await api("POST", "/chat/direct", ctx.P1, { userId: String(ctx.s2._id) })).status, 403);
     assert.equal((await api("POST", "/chat/direct", ctx.P1, { userId: String(ctx.p3._id) })).status, 403, "parent↔parent not allowed");
-    const dm = await api("POST", "/chat/direct", ctx.P1, { userId: String(ctx.t1._id) });
+    const teacherContacts = await api("GET", "/chat/contacts", ctx.T1);
+    assert.ok(!teacherContacts.json.data.some((c) => c.role === "parent"));
+    const dm = await api("POST", "/chat/direct", ctx.P1, { userId: String(ctx.s1._id) });
     ok(dm, 201);
-    const again = await api("POST", "/chat/direct", ctx.T1, { userId: String(ctx.p1._id) });
+    const again = await api("POST", "/chat/direct", ctx.S1, { userId: String(ctx.p1._id) });
     assert.equal(String(again.json.data.id), String(dm.json.data.id), "same conversation from both sides");
     ctx.dm = String(dm.json.data.id);
-    ok(await send(ctx.P1, ctx.dm, "أستاذنا، يوسف سيغيب غدًا"), 201);
-    for (const token of [ctx.P3, ctx.A, ctx.S1, ctx.T2]) {
+    ok(await send(ctx.P1, ctx.dm, "يوسف سيغيب غدًا"), 201);
+    for (const token of [ctx.P3, ctx.A, ctx.T1, ctx.T2]) {
       assert.equal((await api("GET", `/chat/conversations/${ctx.dm}/messages`, token)).status, 404, "no one else reads a DM (including admin)");
     }
-    const t1list = await api("GET", "/chat/conversations", ctx.T1);
-    assert.ok(t1list.json.data.some((c) => String(c.id) === ctx.dm && c.title === "ولي الأمر الأول"));
+    const s1list = await api("GET", "/chat/conversations", ctx.S1);
+    assert.ok(s1list.json.data.some((c) => String(c.id) === ctx.dm && c.title === "ولي الأمر الأول"));
   });
 
   test("allowed pairs: admin↔teacher/supervisor, supervisor↔his teachers only", async () => {
@@ -542,8 +546,8 @@ describe("attachments", () => {
     assert.equal((await download(ctx.ST, ctx.img)).status, 403, "student");
     assert.equal((await download(ctx.P1, "6650f0000000000000000000")).status, 404);
     // attachment belongs to its conversation: using it in another conversation fails
-    const other = await upload(ctx.T1, ctx.room1, PDF, { name: "x.pdf" });
-    const cross = await send(ctx.T1, ctx.dm, "", { attachmentId: other.json.data.id });
+    const other = await upload(ctx.S1, ctx.room1, PDF, { name: "x.pdf" });
+    const cross = await send(ctx.S1, ctx.dm, "", { attachmentId: other.json.data.id });
     assert.equal(cross.status, 400, "an attachment cannot be reused in another conversation");
   });
 

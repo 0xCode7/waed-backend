@@ -26,7 +26,8 @@ function parseGrade(value, label = "التقييم") {
 }
 
 // مقطع قرآني: null/undefined = فارغ. التحقق من رقم السورة وحدود آياتها
-function parsePortion(value, { graded = false, label = "المقطع", span = false } = {}) {
+const MAX_EXTRA_RANGES = 10;
+function parsePortion(value, { graded = false, label = "المقطع", span = false, multi = false } = {}) {
   if (value === undefined) return undefined;
   if (value === null || value === "") return null;
   if (typeof value !== "object" || Array.isArray(value)) throw new AppError(`${label} غير صحيح`, 400);
@@ -42,6 +43,11 @@ function parsePortion(value, { graded = false, label = "المقطع", span = fa
     throw new AppError(`آيات ${label} غير صحيحة (السورة ${max} آية)`, 400);
   }
   const portion = { surah, fromAyah, toAyah, ...(across ? { toSurah } : {}) };
+  if (multi && value.extra !== undefined && value.extra !== null) {
+    if (!Array.isArray(value.extra) || value.extra.length > MAX_EXTRA_RANGES) throw new AppError(`المقاطع الإضافية في ${label} غير صحيحة`, 400);
+    const extra = value.extra.filter((item) => item && item.surah).map((item) => parsePortion(item, { label, span }));
+    if (extra.length) portion.extra = extra;
+  }
   if (graded) {
     if (value.grade !== undefined && value.grade !== null && value.grade !== "") portion.grade = parseGrade(value.grade, `تقييم ${label}`);
     if (value.mistakes !== undefined && value.mistakes !== null && value.mistakes !== "") {

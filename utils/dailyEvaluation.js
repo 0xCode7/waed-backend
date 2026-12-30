@@ -22,6 +22,7 @@ const FAJR_POINTS = Object.freeze({ mosque_jamaah: 10, home_jamaah: 8, home_onti
 // بنود يقيّمها المعلم
 const RATED = Object.freeze(["behavior", "attention", "listening"]);
 const BAG_VALUES = Object.freeze([0, 5]);
+const PORTION_ITEMS = Object.freeze(["memorization", "review", "farReview"]);
 
 const ITEMS = Object.freeze([
   { key: "memorization", label: "الجديد", max: 5 },
@@ -76,12 +77,12 @@ const ON_TIME_GRACE_MINUTES = 5;
 // صورة «أول الحاضرين» تُرسل بعد 10 دقائق من الموعد (5 دقائق إضافية لتسجيل الحضور)
 const FIRST_ATTENDEES_POST_AFTER_MINUTES = 10;
 
-// التبكير: حتى 5 دقائق بعد الموعد 5، حتى ربع ساعة 3، أقل من نصف ساعة 1، نصف ساعة فأكثر 0
+// التبكير: حتى 5 دقائق بعد الموعد 5، حتى ربع ساعة 4، أقل من نصف ساعة 2، نصف ساعة فأكثر 0
 function punctualityPoints(minutesLate) {
   if (minutesLate === null || minutesLate === undefined) return null;
   if (minutesLate <= ON_TIME_GRACE_MINUTES) return 5;
-  if (minutesLate <= 15) return 3;
-  if (minutesLate < 30) return 1;
+  if (minutesLate <= 15) return 4;
+  if (minutesLate < 30) return 2;
   return 0;
 }
 
@@ -142,7 +143,11 @@ function computeDaily(record, { startTime, fajr } = {}) {
     listening: evaluation.listening ?? null,
     bag: evaluation.bag ?? null,
   };
-  const items = ITEMS.map((item) => ({ ...item, points: values[item.key], missing: values[item.key] === null }));
+  // أقسام التسميع اختيارية: القسم اللي المعلم ما سجلش فيه مقطع «مش عليه» (skipped) مش «ناقص»
+  const items = ITEMS.map((item) => {
+    const skipped = PORTION_ITEMS.includes(item.key) && !record[item.key]?.surah;
+    return { ...item, points: values[item.key], skipped, missing: !skipped && values[item.key] === null };
+  });
   const missing = items.filter((item) => item.missing).map((item) => item.key);
   return {
     items,

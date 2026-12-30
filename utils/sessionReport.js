@@ -12,7 +12,7 @@ const { ATTENDED, sessionDay } = require("./education");
 const { achievementsFor } = require("./achievements");
 
 const portionView = (portion) => (portion?.surah
-  ? { surah: portion.surah, fromAyah: portion.fromAyah, toAyah: portion.toAyah, ...(portion.toSurah ? { toSurah: portion.toSurah } : {}), grade: portion.grade || null }
+  ? { surah: portion.surah, fromAyah: portion.fromAyah, toAyah: portion.toAyah, ...(portion.toSurah ? { toSurah: portion.toSurah } : {}), ...(portion.extra?.length ? { extra: portion.extra.map(({ surah, fromAyah, toAyah, toSurah }) => ({ surah, fromAyah, toAyah, ...(toSurah ? { toSurah } : {}) })) } : {}), grade: portion.grade || null }
   : null);
 
 // المطلوب القادم لكل طالب من واجبات الجلسة: { memorization, review, farReview, other }
@@ -23,7 +23,7 @@ function nextByStudent(homework) {
     const key = NEXT_KEYS[item.type];
     if (!key) continue;
     if (!out.has(String(item.student))) out.set(String(item.student), {});
-    const portion = item.portion?.surah ? { surah: item.portion.surah, fromAyah: item.portion.fromAyah, toAyah: item.portion.toAyah, ...(item.portion.toSurah ? { toSurah: item.portion.toSurah } : {}) } : null;
+    const portion = item.portion?.surah ? { surah: item.portion.surah, fromAyah: item.portion.fromAyah, toAyah: item.portion.toAyah, ...(item.portion.toSurah ? { toSurah: item.portion.toSurah } : {}), ...(item.portion.extra?.length ? { extra: item.portion.extra.map(({ surah, fromAyah, toAyah, toSurah }) => ({ surah, fromAyah, toAyah, ...(toSurah ? { toSurah } : {}) })) } : {}) } : null;
     out.get(String(item.student))[key] = { portion, description: item.description || null };
   }
   return out;
