@@ -43,8 +43,8 @@ router.route("/:id/incidents/:incidentId")
   .delete(auth.allowTo("admin", "teacher", "supervisor"), card.deleteIncident);
 router.route("/:id/photo")
   .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), card.getPhoto)
-  .put(auth.allowTo("admin"), express.raw({ type: () => true, limit: "4mb" }), card.uploadPhoto)
-  .delete(auth.allowTo("admin"), card.deletePhoto);
+  .put(auth.allowTo("admin", "parent"), express.raw({ type: () => true, limit: "4mb" }), card.uploadPhoto)
+  .delete(auth.allowTo("admin", "parent"), card.deletePhoto);
 router.route("/:id")
   .get(auth.allowTo("admin", "teacher", "supervisor", "parent"), students.getStudent)
   .patch(auth.allowTo("admin"), students.updateStudent);
