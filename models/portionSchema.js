@@ -8,6 +8,8 @@ const portionFields = {
   surah: { type: Number, min: 1, max: 114 },
   fromAyah: { type: Number, min: 1, max: 286 },
   toAyah: { type: Number, min: 1, max: 286 },
+  // المراجعة البعيدة ممكن تمتد لأكتر من سورة: من أول surah لآخر toSurah (toAyah آية في toSurah)
+  toSurah: { type: Number, min: 1, max: 114 },
 };
 
 const gradedPortionSchema = new mongoose.Schema({

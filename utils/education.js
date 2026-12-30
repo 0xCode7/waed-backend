@@ -26,7 +26,7 @@ function parseGrade(value, label = "التقييم") {
 }
 
 // مقطع قرآني: null/undefined = فارغ. التحقق من رقم السورة وحدود آياتها
-function parsePortion(value, { graded = false, label = "المقطع" } = {}) {
+function parsePortion(value, { graded = false, label = "المقطع", span = false } = {}) {
   if (value === undefined) return undefined;
   if (value === null || value === "") return null;
   if (typeof value !== "object" || Array.isArray(value)) throw new AppError(`${label} غير صحيح`, 400);
@@ -35,10 +35,13 @@ function parsePortion(value, { graded = false, label = "المقطع" } = {}) {
   const toAyah = value.toAyah === undefined || value.toAyah === null || value.toAyah === "" ? fromAyah : Number(value.toAyah);
   if (!isInt(surah) || surah < 1 || surah > 114) throw new AppError(`اختر السورة في ${label}`, 400);
   const max = ayahCount(surah);
-  if (!isInt(fromAyah) || !isInt(toAyah) || fromAyah < 1 || toAyah > max || fromAyah > toAyah) {
+  const toSurah = span && value.toSurah ? Number(value.toSurah) : surah;
+  if (!isInt(toSurah) || toSurah < surah || toSurah > 114) throw new AppError(`ترتيب السور في ${label} غير صحيح`, 400);
+  const across = toSurah > surah;
+  if (!isInt(fromAyah) || !isInt(toAyah) || fromAyah < 1 || fromAyah > max || toAyah < 1 || toAyah > ayahCount(toSurah) || (!across && fromAyah > toAyah)) {
     throw new AppError(`آيات ${label} غير صحيحة (السورة ${max} آية)`, 400);
   }
-  const portion = { surah, fromAyah, toAyah };
+  const portion = { surah, fromAyah, toAyah, ...(across ? { toSurah } : {}) };
   if (graded) {
     if (value.grade !== undefined && value.grade !== null && value.grade !== "") portion.grade = parseGrade(value.grade, `تقييم ${label}`);
     if (value.mistakes !== undefined && value.mistakes !== null && value.mistakes !== "") {

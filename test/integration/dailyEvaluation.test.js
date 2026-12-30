@@ -7,6 +7,7 @@ const Student = require("../../models/studentModel");
 const FollowUp = require("../../models/studentFollowUpModel");
 const { Initiative, InitiativeEntry } = require("../../models/initiativeModel");
 const { today } = require("../../utils/dates");
+const Notification = require("../../models/notificationModel");
 const h = require("../support/testServer");
 
 before(h.start);
@@ -59,6 +60,24 @@ describe("daily evaluation out of 50", () => {
     const c = await FollowUp.findOne({ report: ctx.session, student: ctx.c._id }).lean();
     assert.ok(a.arrivedAt instanceof Date);
     assert.equal(c.arrivedAt, undefined);
+  });
+
+  test("the parent is told as soon as a student arrives, once, and not yet about the absent one", async () => {
+    const keys = async () => (await Notification.find({ key: new RegExp(`^arrival:${ctx.session}:`) }).lean()).map((n) => n.key.split(":")[2]).sort();
+    assert.deepEqual(await keys(), [String(ctx.a._id), String(ctx.b._id)].sort());
+    await api("PUT", `/sessions/${ctx.session}/attendance`, ctx.T1, { records: [{ student: String(ctx.a._id), attendance: "present" }] });
+    assert.equal((await keys()).length, 2);
+    const view = await api("GET", `/sessions/${ctx.session}`, ctx.T1);
+    assert.equal(row(view, ctx.a).parentNotified, true);
+    assert.equal(row(view, ctx.c).parentNotified, false);
+  });
+
+  test("arriving half an hour after the start makes the student late", async () => {
+    const res = await api("PUT", `/sessions/${ctx.session}/students/${ctx.b._id}`, ctx.T1, { attendance: "present", arrivalTime: "16:30" });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(res.json.data.record.attendance, "late");
+    const back = await api("PUT", `/sessions/${ctx.session}/students/${ctx.b._id}`, ctx.T1, { attendance: "late", arrivalTime: "16:05" });
+    assert.equal(back.json.data.record.attendance, "present");
   });
 
   test("teacher fills the evaluation and edits the arrival time; the total is computed", async () => {

@@ -29,15 +29,22 @@ const surahName = (number) => SURAHS[number - 1]?.[0] ?? null;
 const ayahCount = (number) => SURAHS[number - 1]?.[1] ?? 0;
 
 // عدد آيات المقطع (من/إلى داخل نفس السورة)
-const portionAyahs = (portion) => (portion?.surah && portion.fromAyah && portion.toAyah
-  ? portion.toAyah - portion.fromAyah + 1
-  : 0);
+const spansSurahs = (portion) => Boolean(portion?.toSurah && portion.toSurah > portion.surah);
+
+const portionAyahs = (portion) => {
+  if (!portion?.surah || !portion.fromAyah || !portion.toAyah) return 0;
+  if (!spansSurahs(portion)) return portion.toAyah - portion.fromAyah + 1;
+  let total = ayahCount(portion.surah) - portion.fromAyah + 1 + portion.toAyah;
+  for (let s = portion.surah + 1; s < portion.toSurah; s += 1) total += ayahCount(s);
+  return total;
+};
 
 // "الملك من 1 إلى 10" — صيغة لفظية لأن "1-10" تظهر معكوسة بصريًا في اتجاه RTL
 function formatPortion(portion) {
   if (!portion?.surah) return null;
   const name = surahName(portion.surah);
   if (!portion.fromAyah) return name;
+  if (spansSurahs(portion)) return `من سورة ${name} إلى سورة ${surahName(portion.toSurah)}`;
   return portion.fromAyah === portion.toAyah
     ? `${name} آية ${portion.fromAyah}`
     : `${name} من ${portion.fromAyah} إلى ${portion.toAyah}`;

@@ -153,7 +153,7 @@ describe("parent portal", () => {
 describe("notifications", () => {
   test("session completion notifies parents once, skips inactive accounts and internal notes", async () => {
     const p1 = await Notification.find({ user: ctx.p1._id }).lean();
-    assert.deepEqual(p1.map((n) => n.key.split(":")[0]).sort(), ["absence", "followup", "homework"]);
+    assert.deepEqual(p1.map((n) => n.key.split(":")[0]).sort(), ["absence", "arrival", "followup", "homework"]);
     assert.ok(p1.some((n) => n.type === "absence" && n.title.includes("مريم")));
     assert.ok(!JSON.stringify(p1).includes(INTERNAL));
     assert.equal(await Notification.countDocuments({ user: ctx.pOff._id }), 0, "inactive parent");

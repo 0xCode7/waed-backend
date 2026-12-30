@@ -91,6 +91,14 @@ function minutesLateOf(arrivedAt, startTime) {
   return localMinutes(arrivedAt) - start;
 }
 
+// «متأخر» بيتحدد من وقت الوصول: نصف ساعة فأكثر بعد الموعد
+const LATE_AFTER_MINUTES = 30;
+const attendanceFor = (arrivedAt, startTime) => {
+  const late = minutesLateOf(arrivedAt, startTime);
+  if (late === null) return null;
+  return late >= LATE_AFTER_MINUTES ? "late" : "present";
+};
+
 // بنود المعلم من جسم الطلب: undefined = بدون تغيير، null = مسح
 function parseEvaluation(value) {
   if (value === undefined) return undefined;
@@ -169,6 +177,6 @@ function completionRequired(requestedByClient) {
 
 module.exports = {
   MAX_TOTAL, GRADE_POINTS, ON_TIME_GRACE_MINUTES, FIRST_ATTENDEES_POST_AFTER_MINUTES, localMinutes, minutesOfTime, FAJR_PLACES, FAJR_PLACE_LABELS, FAJR_POINTS, ITEMS,
-  punctualityPoints, minutesLateOf, localTimeOf, dateAtLocalTime, parseEvaluation, computeDaily, missingForCompletion,
+  punctualityPoints, minutesLateOf, attendanceFor, LATE_AFTER_MINUTES, localTimeOf, dateAtLocalTime, parseEvaluation, computeDaily, missingForCompletion,
   completionRequired,
 };
