@@ -32,6 +32,21 @@ function eligible(records, { day, startTime }) {
     .sort((a, b) => new Date(a.arrivedAt) - new Date(b.arrivedAt));
 }
 
+// بيانات الكارت بالترتيب اللي اتبعت بيه السجلات (بحقول مسموحة فقط)
+async function buildPayload({ session, halaqa, day, records }) {
+  const students = await Student.find({ _id: { $in: records.map((r) => r.student) }, active: true }).select("fullName gender photoVersion").lean();
+  const byId = new Map(students.map((s) => [String(s._id), s]));
+  return {
+    session: String(session._id), day, halaqa: halaqa.name, startTime: halaqa.startTime,
+    students: records.filter((r) => byId.has(String(r.student))).map((r) => {
+      const s = byId.get(String(r.student));
+      return { id: String(s._id), name: s.fullName, photoVersion: s.photoVersion || null, time: r.arrivedAt ? clockLabel(r.arrivedAt) : null };
+    }),
+    // كارت بنات (من غير صور) لو أغلب الحاضرين بنات
+    girls: students.filter((s) => s.gender === "female").length > students.length / 2,
+  };
+}
+
 async function run({ now = new Date(), post } = {}) {
   const day = today(now);
   const nowMinutes = daily.localMinutes(now);
@@ -47,17 +62,7 @@ async function run({ now = new Date(), post } = {}) {
     const records = await FollowUp.find({ report: session._id }).select("student attendance arrivedAt").lean();
     const list = eligible(records, { day, startTime: halaqa.startTime });
     if (!list.length) continue;
-    const students = await Student.find({ _id: { $in: list.map((r) => r.student) }, active: true }).select("fullName gender photoVersion").lean();
-    const byId = new Map(students.map((s) => [String(s._id), s]));
-    const payload = {
-      session: String(session._id), day, halaqa: halaqa.name, startTime: halaqa.startTime,
-      students: list.filter((r) => byId.has(String(r.student))).map((r) => {
-        const s = byId.get(String(r.student));
-        return { id: String(s._id), name: s.fullName, photoVersion: s.photoVersion || null, time: clockLabel(r.arrivedAt) };
-      }),
-    };
-    // كارت بنات (من غير صور) لو أغلب الحاضرين بنات
-    payload.girls = students.filter((s) => s.gender === "female").length > students.length / 2;
+    const payload = await buildPayload({ session, halaqa, day, records: list });
     if (!payload.students.length) continue;
     const sender = await User.findById(session.teacher || halaqa.teacher).select("name role").lean();
     if (!sender) continue;
@@ -70,4 +75,4 @@ async function run({ now = new Date(), post } = {}) {
   return { posted };
 }
 
-module.exports = { clockLabel, run, eligible, keyFor, LATEST_MINUTES };
+module.exports = { buildPayload, clockLabel, run, eligible, keyFor, LATEST_MINUTES };

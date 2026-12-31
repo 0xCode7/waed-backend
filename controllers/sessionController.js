@@ -32,6 +32,7 @@ const audit = require("../utils/audit");
 const reportReview = require("../utils/reportReview");
 const knights = require("../utils/halaqaKnight");
 const arrivals = require("../utils/arrivals");
+const firstAttendees = require("../utils/firstAttendeesPost");
 const Halaqa = require("../models/halaqaModel");
 
 const { HOMEWORK_TYPES, HOMEWORK_STATUSES } = Homework;
@@ -79,7 +80,7 @@ async function rosterFor(session) {
   const enrolledSet = new Set(enrolled.map(String));
   const students = await Student.find({
     $or: [{ halaqa: session.halaqa, active: true }, { _id: { $in: [...withRecords, ...enrolled] } }],
-  }).select("fullName level memorizedJuz halaqa active").sort("fullName").limit(MAX_ROSTER).lean();
+  }).select("fullName level memorizedJuz halaqa active gender photoVersion").sort("fullName").limit(MAX_ROSTER).lean();
   return students.map((student) => ({
     ...student,
     inHalaqa: student.active && (String(student.halaqa) === String(session.halaqa) || enrolledSet.has(String(student._id))),
@@ -936,6 +937,36 @@ const canSetKnightMin = (user, halaqa) => user.role === "admin" || (user.role ==
 
 // PUT /api/sessions/:id/knight { students: [id] } | { skip: true } | { minScore }
 // المعلم (أو المراجع) يأكد الفارس أو يغيّره أو يقول «مفيش النهارده». minScore بيتحفظ إعداد للحلقة كلها.
+// POST /api/sessions/:id/first-attendees { students: [id], design, photos }
+// المعلم يعاين الكارت ويختار الطلاب والتصميم ويبعته فورًا لغرفة الحلقة (بيحل محل البطاقة التلقائية)
+const MAX_FIRST = 6;
+exports.sendFirstAttendees = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  if (!editAccess(req.user, session, halaqa).canEdit && !reportReview.canPublish(req.user, halaqa)) {
+    throw new AppError("إرسال الكارت لمعلم الجلسة أو المشرف", 403);
+  }
+  const day = sessionDay(session);
+  if (day !== today()) throw new AppError("كارت أول الحاضرين بيتبعت يوم الحلقة بس", 400);
+  if (!Array.isArray(req.body.students) || !req.body.students.length) throw new AppError("اختار طالب واحد على الأقل", 400);
+  const ids = [...new Set(req.body.students.map((id) => assertObjectId(id, "الطالب غير صحيح")))];
+  if (ids.length > MAX_FIRST) throw new AppError(`أقصى عدد ${MAX_FIRST} طلاب`, 400);
+  const design = String(req.body.design || "");
+  if (!/^[a-z-]{0,40}$/.test(design)) throw new AppError("التصميم غير صحيح", 400);
+  const records = await FollowUp.find({ report: session._id, student: { $in: ids }, attendance: { $in: ATTENDED } }).select("student arrivedAt").lean();
+  if (records.length !== ids.length) throw new AppError("الطلاب لازم يكونوا من الحاضرين في الجلسة", 400);
+  records.sort((a, b) => ids.indexOf(String(a.student)) - ids.indexOf(String(b.student)));
+  const payload = await firstAttendees.buildPayload({ session, halaqa, day, records });
+  if (design) payload.design = design;
+  // «من غير صور»: الكارت في الغرفة ما يحمّلش صور الطلاب
+  if (req.body.photos === false) payload.students.forEach((item) => { item.photoVersion = null; });
+  const posted = await postToHalaqaRoom({
+    halaqaId: halaqa._id, sender: req.user, kind: "first_attendees",
+    text: `🌟 أول الحاضرين في حلقة ${halaqa.name} — ${payload.students.length} طالب`, payload, key: firstAttendees.keyFor(session._id),
+  });
+  if (!posted) throw new AppError("تعذر الإرسال لغرفة الحلقة", 409);
+  res.json({ success: true, data: { updated: posted.updated } });
+});
+
 exports.decideKnight = catchAsync(async (req, res) => {
   const { session, halaqa } = await loadSession(req.user, req.params.id);
   const changes = {};

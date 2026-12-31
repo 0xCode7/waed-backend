@@ -212,6 +212,20 @@ describe("daily evaluation out of 50", () => {
     }
   });
 
+  test("the teacher sends the first-attendees card with the chosen students and design", async () => {
+    const url = `/sessions/${ctx.session}/first-attendees`;
+    assert.equal((await api("POST", url, ctx.P1, { students: [String(ctx.a._id)] })).status, 403);
+    assert.equal((await api("POST", url, ctx.T1, { students: [String(ctx.c._id)] })).status, 400, "absent student");
+    assert.equal((await api("POST", url, ctx.T1, { students: [String(ctx.a._id)], design: "<x>" })).status, 400);
+    const sent = await api("POST", url, ctx.T1, { students: [String(ctx.b._id), String(ctx.a._id)], design: "first-star" });
+    assert.equal(sent.status, 200, JSON.stringify(sent.json));
+    const room = (await api("GET", "/chat/conversations", ctx.P1)).json.data.find((item) => item.type === "halaqa");
+    const cards = (await api("GET", `/chat/conversations/${room.id}/messages`, ctx.P1)).json.data.filter((m) => m.kind === "first_attendees");
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].payload.design, "first-star");
+    assert.deepEqual(cards[0].payload.students.map((item) => item.name), ["طالب ب", "طالب أ"]);
+  });
+
   test("behavior notes appear on the staff-only student card", async () => {
     const card = await api("GET", `/students/${ctx.a._id}/card`, ctx.T1);
     assert.equal(card.status, 200, JSON.stringify(card.json));

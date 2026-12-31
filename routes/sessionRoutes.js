@@ -19,6 +19,7 @@ router.put("/:id/attendance", auth.allowTo("admin", "teacher"), sessions.saveAtt
 router.post("/:id/arrivals", auth.allowTo("admin", "teacher"), sessions.recordArrival);
 router.put("/:id/students/:studentId", auth.allowTo("admin", "teacher"), sessions.saveStudentRecord);
 router.put("/:id/knight", auth.allowTo("admin", "teacher", "supervisor"), sessions.decideKnight);
+router.post("/:id/first-attendees", auth.allowTo("admin", "teacher", "supervisor"), sessions.sendFirstAttendees);
 router.post("/:id/publish-report", auth.allowTo("admin", "teacher", "supervisor"), sessions.publishRoomReport);
 router.post("/:id/homework", auth.allowTo("admin", "teacher"), sessions.assignBulkHomework);
 
