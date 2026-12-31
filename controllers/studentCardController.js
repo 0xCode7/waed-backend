@@ -1,5 +1,5 @@
 // كارت الطالب (للطاقم فقط): الصورة + سجل المشاكل والشكاوى + ملخص الحضور منذ التحاقه.
-// الصورة نفسها تُعرض أيضًا لأولياء أمور طلاب نفس الحلقة (لبطاقة «أول الحاضرين» في غرفة الحلقة).
+// صور الأولاد تُعرض أيضًا لأولياء أمور طلاب نفس الحلقة (لبطاقة «أول الحاضرين» في غرفة الحلقة). صور البنات لا.
 const Student = require("../models/studentModel");
 const FollowUp = require("../models/studentFollowUpModel");
 const StudentIncident = require("../models/studentIncidentModel");
@@ -127,11 +127,19 @@ exports.deleteIncident = catchAsync(async (req, res) => {
   res.json({ success: true, data: { id: incident._id, deleted: true } });
 });
 
-// PUT /api/students/:id/photo (الإدارة) — جسم الطلب هو الصورة نفسها
+// رفع/حذف الصورة: الإدارة لأي طالب، وولي الأمر لابنه بس (الأولاد؛ كروت البنات من غير صور)
+async function photoStudent(user, id, fields) {
+  const filter = { _id: assertObjectId(id), ...(user.role === "parent" ? { parent: user._id, active: true } : {}) };
+  const student = await Student.findOne(filter).select(fields);
+  if (!student) throw new AppError("الطالب غير موجود", 404);
+  if (user.role === "parent" && student.gender !== "male") throw new AppError("إضافة الصورة متاحة للأولاد فقط", 403);
+  return student;
+}
+
+// PUT /api/students/:id/photo — جسم الطلب هو الصورة نفسها
 exports.uploadPhoto = catchAsync(async (req, res) => {
   if (!storage.enabled()) throw new AppError("رفع الملفات غير مفعّل حاليًا على الخادم", 503);
-  const student = await Student.findById(assertObjectId(req.params.id)).select("+photo fullName photoVersion");
-  if (!student) throw new AppError("الطالب غير موجود", 404);
+  const student = await photoStudent(req.user, req.params.id, "+photo fullName gender photoVersion");
   const buffer = req.body;
   if (!Buffer.isBuffer(buffer) || !buffer.length) throw new AppError("الصورة فارغة", 400);
   if (buffer.length > PHOTO_MAX) throw new AppError("حجم الصورة أكبر من 3 ميجابايت", 413);
@@ -149,10 +157,9 @@ exports.uploadPhoto = catchAsync(async (req, res) => {
   res.json({ success: true, data: { photoVersion: student.photoVersion } });
 });
 
-// DELETE /api/students/:id/photo (الإدارة)
+// DELETE /api/students/:id/photo
 exports.deletePhoto = catchAsync(async (req, res) => {
-  const student = await Student.findById(assertObjectId(req.params.id)).select("+photo fullName");
-  if (!student) throw new AppError("الطالب غير موجود", 404);
+  const student = await photoStudent(req.user, req.params.id, "+photo fullName gender");
   const old = student.photo?.key;
   student.photo = undefined;
   student.photoVersion = undefined;
@@ -168,7 +175,7 @@ exports.getPhoto = catchAsync(async (req, res) => {
   if (req.user.role === "parent") {
     const children = await Student.find({ parent: req.user._id, active: true }).select("halaqa").lean();
     const halaqas = children.map((child) => child.halaqa).filter(Boolean);
-    student = await Student.findOne({ _id: id, $or: [{ parent: req.user._id }, { halaqa: { $in: halaqas }, active: true }] }).select("+photo").lean();
+    student = await Student.findOne({ _id: id, $or: [{ parent: req.user._id }, { halaqa: { $in: halaqas }, active: true, gender: "male" }] }).select("+photo").lean();
   } else if (STAFF.includes(req.user.role)) {
     student = await Student.findOne({ ...(await studentQueryFor(req.user)), _id: id }).select("+photo").lean();
   }

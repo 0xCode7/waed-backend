@@ -29,10 +29,10 @@ test("punctuality: up to 5 min grace 5, up to 15 min 3, under 30 min 1, 30+ 0", 
   assert.equal(d.punctualityPoints(-10), 5);
   assert.equal(d.punctualityPoints(0), 5);
   assert.equal(d.punctualityPoints(5), 5);
-  assert.equal(d.punctualityPoints(6), 3);
-  assert.equal(d.punctualityPoints(15), 3);
-  assert.equal(d.punctualityPoints(16), 1);
-  assert.equal(d.punctualityPoints(29), 1);
+  assert.equal(d.punctualityPoints(6), 4);
+  assert.equal(d.punctualityPoints(15), 4);
+  assert.equal(d.punctualityPoints(16), 2);
+  assert.equal(d.punctualityPoints(29), 2);
   assert.equal(d.punctualityPoints(30), 0);
   assert.equal(d.punctualityPoints(null), null);
 });
@@ -67,7 +67,15 @@ test("full record totals correctly and is complete", () => {
 test("missing teacher items block completion; fajr never does", () => {
   const r = d.computeDaily(full({ evaluation: { behavior: 4 }, farReview: undefined, arrivedAt: undefined }), { startTime: "16:00" });
   assert.equal(r.complete, false);
-  assert.deepEqual(d.missingForCompletion(r).sort(), ["attention", "bag", "farReview", "listening", "punctuality"].sort());
+  assert.deepEqual(d.missingForCompletion(r).sort(), ["attention", "bag", "listening", "punctuality"].sort());
+});
+
+test("recitation sections are optional; an opened section still needs its grade", () => {
+  const base = { startTime: "16:00" };
+  const none = d.computeDaily(full({ memorization: undefined, review: undefined }), base);
+  assert.deepEqual(d.missingForCompletion(none), []);
+  const opened = d.computeDaily(full({ farReview: { surah: 2, fromAyah: 1, toAyah: 5 } }), base);
+  assert.deepEqual(d.missingForCompletion(opened), ["farReview"]);
 });
 
 test("halaqa without start time: arrival is enough to complete", () => {

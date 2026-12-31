@@ -1,6 +1,7 @@
 // سياسة المحادثات: من يراسل من، ومن عضو في أي غرفة — مصدر واحد تفرضه كل الـendpoints في الـBackend.
 //
-// المحادثات الخاصة المسموحة: إدارة↔معلم، إدارة↔مشرف، مشرف↔معلم (ضمن حلقاته)، ولي أمر↔معلم ابنه.
+// المحادثات الخاصة المسموحة: إدارة↔معلم، إدارة↔مشرف، مشرف↔معلم (ضمن حلقاته)، ولي أمر↔مشرف حلقة ابنه (ومع الإدارة من خلال الطلبات).
+// لا مراسلة خاصة بين ولي الأمر والمعلم في الاتجاهين (طلب الإدارة).
 // غرفة الحلقة: معلم الحلقة + مشرفها + أولياء أمور طلابها النشطين + الإدارة. الطلاب لا يدخلون أي محادثة أبدًا.
 // الحلقة المتوقفة: الغرفة مغلقة (قراءة فقط) لنفس الأعضاء.
 // الخروج من النطاق يغلق العضوية (السجل يبقى) فيفقد العضو الوصول للرسائل القديمة والجديدة.
@@ -33,23 +34,27 @@ function assertChatRole(user) {
 
 // ===== المحادثات الخاصة =====
 
-// معلمو أبناء ولي الأمر: معلم الحلقة + معلمو مجموعات البرامج المسجلين فيها حاليًا
-async function parentTeacherIds(parentId) {
+// حلقات أبناء ولي الأمر (الأساسية + مجموعات البرامج المسجلين فيها حاليًا)
+async function parentHalaqaIds(parentId) {
   const kids = await Student.find({ parent: parentId, active: true }).select("_id halaqa").lean();
   if (!kids.length) return [];
   const groups = await Enrollment.find({ student: { $in: kids.map((k) => k._id) }, status: "enrolled", group: { $ne: null } }).select("group").lean();
-  const halaqaIds = [...kids.map((k) => k.halaqa).filter(Boolean), ...groups.map((g) => g.group)];
-  if (!halaqaIds.length) return [];
-  return (await Halaqa.distinct("teacher", { _id: { $in: halaqaIds }, active: true })).map(sid);
+  return [...kids.map((k) => k.halaqa).filter(Boolean), ...groups.map((g) => g.group)];
 }
 
-// أولياء أمور طلاب المعلم (الحلقات + مجموعات البرامج)
-async function teacherParentIds(teacherId) {
-  const halaqas = await Halaqa.find({ teacher: teacherId, active: true }).select("_id").lean();
-  if (!halaqas.length) return [];
-  const ids = halaqas.map((h) => h._id);
+// مشرفو حلقات أبناء ولي الأمر
+async function parentSupervisorIds(parentId) {
+  const ids = await parentHalaqaIds(parentId);
+  if (!ids.length) return [];
+  return (await Halaqa.distinct("supervisor", { _id: { $in: ids }, active: true, supervisor: { $ne: null } })).map(sid);
+}
+
+// أولياء أمور طلاب حلقات المشرف
+async function supervisorParentIds(supervisorId) {
+  const ids = (await Halaqa.find({ supervisor: supervisorId, active: true }).select("_id").lean()).map((h) => h._id);
+  if (!ids.length) return [];
   const enrolled = await Enrollment.distinct("student", { group: { $in: ids }, status: "enrolled" });
-  return (await Student.distinct("parent", { active: true, $or: [{ halaqa: { $in: ids } }, { _id: { $in: enrolled } }] })).map(sid);
+  return (await Student.distinct("parent", { active: true, $or: [{ halaqa: { $in: ids } }, { _id: { $in: enrolled } }] })).filter(Boolean).map(sid);
 }
 
 async function canDirect(a, b) {
@@ -63,8 +68,8 @@ async function canDirect(a, b) {
       return true;
     case "supervisor:teacher":
       return Boolean(await Halaqa.exists({ supervisor: find("supervisor")._id, teacher: find("teacher")._id, active: true }));
-    case "parent:teacher":
-      return (await parentTeacherIds(find("parent")._id)).includes(sid(find("teacher")._id));
+    case "parent:supervisor":
+      return (await parentSupervisorIds(find("parent")._id)).includes(sid(find("supervisor")._id));
     default:
       return false;
   }
@@ -77,13 +82,13 @@ async function contactsFor(user) {
   if (user.role === "admin") filter = { role: { $in: ["teacher", "supervisor"] } };
   else if (user.role === "supervisor") {
     const teachers = await Halaqa.distinct("teacher", { supervisor: user._id, active: true });
-    filter = { $or: [{ role: "admin" }, { _id: { $in: teachers }, role: "teacher" }] };
+    const parents = await supervisorParentIds(user._id);
+    filter = { $or: [{ role: "admin" }, { _id: { $in: teachers }, role: "teacher" }, { _id: { $in: parents }, role: "parent" }] };
   } else if (user.role === "teacher") {
     const supervisors = await Halaqa.distinct("supervisor", { teacher: user._id, active: true, supervisor: { $ne: null } });
-    const parents = await teacherParentIds(user._id);
-    filter = { $or: [{ role: "admin" }, { _id: { $in: supervisors }, role: "supervisor" }, { _id: { $in: parents }, role: "parent" }] };
+    filter = { $or: [{ role: "admin" }, { _id: { $in: supervisors }, role: "supervisor" }] };
   } else if (user.role === "parent") {
-    filter = { _id: { $in: await parentTeacherIds(user._id) }, role: "teacher" };
+    filter = { _id: { $in: await parentSupervisorIds(user._id) }, role: "supervisor" };
   } else return [];
   // $and حتى لا يستبدل شرط استبعاد المستخدم نفسه شرط _id الأصلي
   return User.find({ $and: [filter, { active: true, _id: { $ne: user._id } }] }).select(select).sort({ role: 1, name: 1 }).limit(500).lean();
@@ -284,6 +289,6 @@ async function syncProgramRooms(programId) {
 
 module.exports = {
   CHAT_ROLES, syncProgramRooms, ROOM_ROLES, ROLE_LABELS, STAFF_ROOM_TITLES,
-  assertChatRole, canDirect, contactsFor, directKey, parentTeacherIds,
+  assertChatRole, canDirect, contactsFor, directKey, parentSupervisorIds,
   syncHalaqaRoom, syncStaffRoom, syncForUser, accessConversation, sendState,
 };

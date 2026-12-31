@@ -86,3 +86,14 @@ test("dates and session helpers", () => {
   assert.equal(nextMeetingDay({ days: [6] }, "2026-12-05"), "2026-12-12");
   assert.equal(nextMeetingDay({ days: [], schedule: [] }, "2026-12-05"), "2026-12-06");
 });
+
+test("separate review ranges are parsed, counted and formatted together", () => {
+  const { parsePortion } = require("../utils/education");
+  const { formatPortion, portionAyahs } = require("../utils/quran");
+  const value = { surah: 78, fromAyah: 1, toAyah: 40, extra: [{ surah: 112, fromAyah: 1, toAyah: 4 }, { surah: "" }] };
+  const portion = parsePortion(value, { multi: true });
+  assert.equal(portion.extra.length, 1);
+  assert.equal(portionAyahs(portion), 44);
+  assert.ok(formatPortion(portion).includes("، "));
+  assert.equal(parsePortion(value).extra, undefined);
+});

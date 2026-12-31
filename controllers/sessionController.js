@@ -32,6 +32,7 @@ const audit = require("../utils/audit");
 const reportReview = require("../utils/reportReview");
 const knights = require("../utils/halaqaKnight");
 const arrivals = require("../utils/arrivals");
+const firstAttendees = require("../utils/firstAttendeesPost");
 const Halaqa = require("../models/halaqaModel");
 
 const { HOMEWORK_TYPES, HOMEWORK_STATUSES } = Homework;
@@ -79,7 +80,7 @@ async function rosterFor(session) {
   const enrolledSet = new Set(enrolled.map(String));
   const students = await Student.find({
     $or: [{ halaqa: session.halaqa, active: true }, { _id: { $in: [...withRecords, ...enrolled] } }],
-  }).select("fullName level memorizedJuz halaqa active").sort("fullName").limit(MAX_ROSTER).lean();
+  }).select("fullName level memorizedJuz halaqa active gender photoVersion").sort("fullName").limit(MAX_ROSTER).lean();
   return students.map((student) => ({
     ...student,
     inHalaqa: student.active && (String(student.halaqa) === String(session.halaqa) || enrolledSet.has(String(student._id))),
@@ -188,6 +189,25 @@ async function postSessionReport(session, halaqa, user, { onlyIfExists = false }
     text: sessionReport.reportText(report), payload: report, key: `session-report-${session._id}`, onlyIfExists,
   });
   await postKnightCard(session, halaqa, user, { onlyIfExists });
+}
+
+// إشعار ولي أمر الفارس: بعد إنهاء الجلسة وتأكيد المعلم (المفتاح يمنع التكرار)
+async function notifyKnights(session, halaqa) {
+  if (session.status !== "completed" || session.knight?.status !== "confirmed" || !session.knight.students?.length) return;
+  const students = await Student.find({ _id: { $in: session.knight.students }, active: true }).select("fullName gender parent").lean();
+  const day = sessionDay(session);
+  await notify(students.filter((student) => student.parent).map((student) => {
+    const girl = student.gender === "female";
+    const name = student.fullName.split(" ")[0];
+    return {
+      user: student.parent,
+      type: "followup",
+      key: `knight:${session._id}:${student._id}`,
+      title: girl ? `🏆 بنتك ${name} نجمة الحلقة` : `🏆 ابنك ${name} فارس الحلقة`,
+      body: `ما شاء الله، ${girl ? "اختارها" : "اختاره"} المعلم في حلقة ${halaqa.name} يوم ${day}. بارك الله ${girl ? "فيها" : "فيه"}.`,
+      link: `/dashboard/children/${student._id}?tab=records`,
+    };
+  }));
 }
 
 // بطاقة «فارس/فرسان الحلقة» في الغرفة: بس لما المعلم يأكد الاختيار
@@ -399,7 +419,7 @@ exports.getSession = catchAsync(async (req, res) => {
   const roster = await rosterFor(session);
   const studentIds = roster.map((item) => item._id);
 
-  const [records, homework, lastMemorization] = await Promise.all([
+  const [records, homework, lastMemorization, lastFarReview] = await Promise.all([
     FollowUp.find({ report: session._id }).lean(),
     Homework.find({
       student: { $in: studentIds },
@@ -410,10 +430,16 @@ exports.getSession = catchAsync(async (req, res) => {
       { $sort: { createdAt: -1 } },
       { $group: { _id: "$student", memorization: { $first: "$memorization" } } },
     ]),
+    FollowUp.aggregate([
+      { $match: { student: { $in: studentIds }, "farReview.surah": { $exists: true }, report: { $ne: session._id } } },
+      { $sort: { createdAt: -1 } },
+      { $group: { _id: "$student", farReview: { $first: "$farReview" } } },
+    ]),
   ]);
 
   const recordBy = new Map(records.map((item) => [String(item.student), item]));
   const lastBy = new Map(lastMemorization.map((item) => [String(item._id), item.memorization]));
+  const lastFarBy = new Map(lastFarReview.map((item) => [String(item._id), item.farReview]));
   const day = sessionDay(session);
   const students = roster.map((student) => {
     const key = String(student._id);
@@ -441,6 +467,7 @@ exports.getSession = catchAsync(async (req, res) => {
         nextMemorization: continuationOf(todayMem?.surah ? todayMem : (pendingMemorization?.portion || last)) || null,
       },
       lastMemorization: last || null,
+      lastFarReview: lastFarBy.get(key) || null,
     };
   });
 
@@ -540,7 +567,7 @@ function parseHomeworkItem(item, { session, halaqa }) {
   if (!item || typeof item !== "object") throw new AppError("بيانات الواجب غير صحيحة", 400);
   const type = item.type || "memorization";
   if (!HOMEWORK_TYPES.includes(type)) throw new AppError("نوع الواجب غير صحيح", 400);
-  const portion = parsePortion(item.portion, { label: "مقطع الواجب", span: type === "far_review" });
+  const portion = parsePortion(item.portion, { label: "مقطع الواجب", span: type === "far_review", multi: type === "far_review" || type === "review" });
   const description = parseNote(item.description, 300, "وصف الواجب");
   if (!portion && !description) throw new AppError("حدد مقطع الواجب أو اكتب وصفه", 400);
   const day = sessionDay(session);
@@ -587,8 +614,8 @@ exports.saveStudentRecord = catchAsync(async (req, res) => {
     else set[field] = value;
   };
   assign("memorization", parsePortion(body.memorization, { graded: true, label: "الحفظ الجديد" }));
-  assign("review", parsePortion(body.review, { graded: true, label: "المراجعة" }));
-  assign("farReview", parsePortion(body.farReview, { graded: true, label: "المراجعة البعيدة", span: true }));
+  assign("review", parsePortion(body.review, { graded: true, label: "المراجعة", multi: true }));
+  assign("farReview", parsePortion(body.farReview, { graded: true, label: "المراجعة البعيدة", span: true, multi: true }));
   assign("mistakeLog", parseMistakeLog(body.mistakeLog));
   if (body.overallGrade !== undefined) assign("overallGrade", parseGrade(body.overallGrade, "التقييم العام"));
   for (const key of ["shareBehavior", "shareReport"]) {
@@ -811,6 +838,7 @@ exports.updateSession = catchAsync(async (req, res) => {
   // الإشعارات بعد نجاح الإنهاء فقط (مفاتيح ثابتة تمنع التكرار لو أُعيد فتح الجلسة وإنهاؤها)
   if (justCompleted) {
     await notifySessionCompleted(session);
+    try { await notifyKnights(session, halaqa); } catch (error) { console.error("[knight] parent notify failed:", error.message); }
     try {
       const records = await FollowUp.find({ report: session._id }).lean();
       await shareWithParents(session, halaqa, records);
@@ -909,6 +937,36 @@ const canSetKnightMin = (user, halaqa) => user.role === "admin" || (user.role ==
 
 // PUT /api/sessions/:id/knight { students: [id] } | { skip: true } | { minScore }
 // المعلم (أو المراجع) يأكد الفارس أو يغيّره أو يقول «مفيش النهارده». minScore بيتحفظ إعداد للحلقة كلها.
+// POST /api/sessions/:id/first-attendees { students: [id], design, photos }
+// المعلم يعاين الكارت ويختار الطلاب والتصميم ويبعته فورًا لغرفة الحلقة (بيحل محل البطاقة التلقائية)
+const MAX_FIRST = 6;
+exports.sendFirstAttendees = catchAsync(async (req, res) => {
+  const { session, halaqa } = await loadSession(req.user, req.params.id);
+  if (!editAccess(req.user, session, halaqa).canEdit && !reportReview.canPublish(req.user, halaqa)) {
+    throw new AppError("إرسال الكارت لمعلم الجلسة أو المشرف", 403);
+  }
+  const day = sessionDay(session);
+  if (day !== today()) throw new AppError("كارت أول الحاضرين بيتبعت يوم الحلقة بس", 400);
+  if (!Array.isArray(req.body.students) || !req.body.students.length) throw new AppError("اختار طالب واحد على الأقل", 400);
+  const ids = [...new Set(req.body.students.map((id) => assertObjectId(id, "الطالب غير صحيح")))];
+  if (ids.length > MAX_FIRST) throw new AppError(`أقصى عدد ${MAX_FIRST} طلاب`, 400);
+  const design = String(req.body.design || "");
+  if (!/^[a-z-]{0,40}$/.test(design)) throw new AppError("التصميم غير صحيح", 400);
+  const records = await FollowUp.find({ report: session._id, student: { $in: ids }, attendance: { $in: ATTENDED } }).select("student arrivedAt").lean();
+  if (records.length !== ids.length) throw new AppError("الطلاب لازم يكونوا من الحاضرين في الجلسة", 400);
+  records.sort((a, b) => ids.indexOf(String(a.student)) - ids.indexOf(String(b.student)));
+  const payload = await firstAttendees.buildPayload({ session, halaqa, day, records });
+  if (design) payload.design = design;
+  // «من غير صور»: الكارت في الغرفة ما يحمّلش صور الطلاب
+  if (req.body.photos === false) payload.students.forEach((item) => { item.photoVersion = null; });
+  const posted = await postToHalaqaRoom({
+    halaqaId: halaqa._id, sender: req.user, kind: "first_attendees",
+    text: `🌟 أول الحاضرين في حلقة ${halaqa.name} — ${payload.students.length} طالب`, payload, key: firstAttendees.keyFor(session._id),
+  });
+  if (!posted) throw new AppError("تعذر الإرسال لغرفة الحلقة", 409);
+  res.json({ success: true, data: { updated: posted.updated } });
+});
+
 exports.decideKnight = catchAsync(async (req, res) => {
   const { session, halaqa } = await loadSession(req.user, req.params.id);
   const changes = {};
@@ -936,6 +994,7 @@ exports.decideKnight = catchAsync(async (req, res) => {
     }
     await HalaqaReport.updateOne({ _id: session._id }, { knight: session.knight });
     changes.knight = session.knight.status;
+    try { await notifyKnights(session, halaqa); } catch (error) { console.error("[knight] parent notify failed:", error.message); }
     // لو التقرير نزل الغرفة خلاص، الكارت ينزل (أو يتحدث) دلوقتي؛ وإلا ينزل مع التقرير
     if (session.status === "completed" && session.roomReport?.status === "published") {
       try { await postKnightCard(session, halaqa, req.user); } catch (error) { console.error("[knight] room card failed:", error.message); }

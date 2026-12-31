@@ -470,9 +470,10 @@ describe("final release", { concurrency: false }, () => {
         await new Promise((r) => setTimeout(r, 150));
         assert.equal(received.length, 13, "retrying the same event id does not push again");
 
-        const direct = await api("POST", "/chat/direct", ctx.P1, { userId: String(ctx.t1._id) });
+        // محادثة خاصة (الإدارة↔المعلم): ولي الأمر والمعلم لا يتراسلان مباشرة
+        const direct = await api("POST", "/chat/direct", ctx.A, { userId: String(ctx.t1._id) });
         ok(direct, 201);
-        ok(await api("POST", `/chat/conversations/${direct.json.data.id}/messages`, ctx.P1, { text: "محادثة ثانية" }), 201);
+        ok(await api("POST", `/chat/conversations/${direct.json.data.id}/messages`, ctx.A, { text: "محادثة ثانية" }), 201);
         for (let i = 0; i < 80 && received.length < 14; i += 1) await new Promise((r) => setTimeout(r, 50));
         assert.equal(open(received[13].body).tag, `waed-msg-${direct.json.data.id}`, "conversations keep independent tags");
         // المعاينة: لهذا الجهاز فقط، ومن صاحبه فقط

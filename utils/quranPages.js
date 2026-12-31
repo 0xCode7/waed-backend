@@ -21,7 +21,9 @@ function portionPages(portion) {
   if (!portion?.surah) return null;
   const from = pageOf(portion.surah, portion.fromAyah || 1);
   const to = pageOf(portion.toSurah || portion.surah, portion.toAyah || portion.fromAyah || 1);
-  return { from, to, count: to - from + 1 };
+  // المقاطع المتفرقة: نجمع صفحاتها على العدد
+  const extra = (portion.extra || []).reduce((sum, item) => sum + (portionPages(item)?.count || 0), 0);
+  return { from, to, count: to - from + 1 + extra };
 }
 
 module.exports = { PAGE_COUNT, PAGE_STARTS, pageOf, portionPages };
