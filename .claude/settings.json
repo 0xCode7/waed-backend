@@ -1,0 +1,14 @@
+{
+  "enabledPlugins": {
+    "terraform@hashicorp": true,
+    "packer@hashicorp": true
+  },
+  "extraKnownMarketplaces": {
+    "hashicorp": {
+      "source": {
+        "source": "github",
+        "repo": "hashicorp/agent-skills"
+      }
+    }
+  }
+}
